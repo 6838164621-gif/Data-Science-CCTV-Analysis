@@ -1,0 +1,977 @@
+"""Insight-first Streamlit dashboard for the Bangkok CCTV study.
+
+This module reads the processed CCTV results and the external CSV exports already
+present in the project. It deliberately does not fabricate missing observations
+or re-run the web collection jobs during a page refresh.
+"""
+from math import cos, radians
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import pydeck as pdk
+import requests
+import streamlit as st
+from PIL import Image
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import r2_score
+from sklearn.model_selection import train_test_split
+
+
+APP = Path(__file__).resolve().parent
+PROJECT_ROOT = APP.parent
+RESULTS_PATH = APP / "traffic_density_all.csv"
+INFO_PATH = PROJECT_ROOT / "Data" / "cctv_info.csv"
+EXTERNAL_PATH = PROJECT_ROOT / "webscraped csvs"
+IMAGE_ROOT = PROJECT_ROOT / "cctv_cleaner" / "automatic_results" / "cleaned_dataset" / "images"
+
+NAVY = "#102A43"
+TEAL = "#0F766E"
+TEAL_LIGHT = "#D9F3F0"
+INK = "#243B53"
+MUTED = "#627D98"
+RED = "#C2413A"
+AMBER = "#D49A2A"
+BLUE = "#3C6997"
+GREEN = "#26734D"
+LEVEL_COLORS = {
+    "Least": [22, 101, 52, 225],
+    "Less": [70, 160, 92, 225],
+    "Medium": [220, 174, 42, 230],
+    "High": [220, 92, 35, 235],
+    "Highest": [199, 31, 34, 245],
+}
+
+
+def read_csv(path):
+    path = Path(path)
+    if not path.is_file():
+        return pd.DataFrame()
+    try:
+        return pd.read_csv(path, encoding="utf-8-sig")
+    except (OSError, UnicodeError, pd.errors.ParserError):
+        return pd.DataFrame()
+
+
+def local_datetime(values):
+    parsed = pd.to_datetime(values, errors="coerce")
+    try:
+        if parsed.dt.tz is not None:
+            return parsed.dt.tz_convert("Asia/Bangkok").dt.tz_localize(None)
+    except (AttributeError, TypeError, ValueError):
+        pass
+    return parsed
+
+
+def add_time_parts(table, column):
+    table = table.copy()
+    if column not in table:
+        table["local_time"] = pd.NaT
+    else:
+        table["local_time"] = local_datetime(table[column])
+    table["date"] = table["local_time"].dt.date
+    table["hour"] = table["local_time"].dt.hour
+    table["day_type"] = table["local_time"].dt.dayofweek.map(
+        lambda value: "Weekend" if pd.notna(value) and value >= 5 else "Weekday"
+    )
+    table["weekday"] = table["local_time"].dt.day_name()
+    return table
+
+
+def number_columns(table, columns):
+    table = table.copy()
+    for column in columns:
+        if column in table:
+            table[column] = pd.to_numeric(table[column], errors="coerce")
+    return table
+
+
+@st.cache_data(show_spinner=False)
+def load_context(results_path, info_path, external_path):
+    traffic = read_csv(results_path)
+    info = read_csv(info_path)
+    if traffic.empty:
+        return {"traffic": traffic, "info": info}
+
+    traffic["camera_id"] = traffic["camera_id"].astype(str)
+    traffic = add_time_parts(traffic, "captured_at")
+    info["camera_id"] = info.get("camera_id", pd.Series(dtype=str)).astype(str)
+    info["latitude"] = pd.to_numeric(info.get("latitude"), errors="coerce")
+    info["longitude"] = pd.to_numeric(info.get("longitude"), errors="coerce")
+    if "location_en" not in info:
+        info["location_en"] = info.get("location", info["camera_id"])
+    info["location_en"] = info["location_en"].fillna(info["camera_id"])
+    metadata = info[["camera_id", "location_en", "latitude", "longitude"]].drop_duplicates("camera_id")
+    traffic = traffic.merge(metadata, on="camera_id", how="left")
+    traffic["location"] = traffic["location_en"].fillna("Camera " + traffic["camera_id"])
+
+    count_columns = [
+        "road_count", "highway_count", "road_max", "highway_max",
+        "road_car", "crosswalk_car", "highway_car",
+        "road_motorcycle", "crosswalk_motorcycle", "highway_motorcycle",
+        "sidewalk_pedestrian_count", "sidewalk_pedestrian_max",
+        "road_density_pct", "highway_density_pct", "sidewalk_pedestrian_density_pct",
+    ]
+    traffic = number_columns(traffic, count_columns)
+    for column in count_columns:
+        if column not in traffic:
+            traffic[column] = np.nan if "density" in column or "max" in column else 0.0
+    traffic["traffic_count"] = traffic["road_count"].fillna(0) + traffic["highway_count"].fillna(0)
+    denominator = traffic["road_max"].fillna(0) + traffic["highway_max"].fillna(0)
+    traffic["traffic_density_pct"] = (
+        100 * traffic["traffic_count"] / denominator.where(denominator > 0)
+    ).fillna(0)
+    car_columns = ["road_car", "crosswalk_car", "highway_car"]
+    motorcycle_columns = ["road_motorcycle", "crosswalk_motorcycle", "highway_motorcycle"]
+    traffic["car_volume"] = traffic[car_columns].fillna(0).sum(axis=1)
+    # The batch workflow stores motorcycles with a 0.5 density weight. This
+    # restores raw motorcycle detections for the motorcycle:car comparison.
+    traffic["motorcycle_volume"] = traffic[motorcycle_columns].fillna(0).sum(axis=1).div(0.5)
+
+    external_path = Path(external_path)
+    files = {path.stem: read_csv(path) for path in external_path.glob("*.csv")} if external_path.is_dir() else {}
+    for key, table in files.items():
+        if "camera_id" in table:
+            table["camera_id"] = table["camera_id"].astype(str)
+        files[key] = table
+    if "air_quality_modeled_hourly" in files:
+        files["air_quality_modeled_hourly"] = add_time_parts(files["air_quality_modeled_hourly"], "observation_timestamp")
+        files["air_quality_modeled_hourly"] = number_columns(files["air_quality_modeled_hourly"], ["pm25_ugm3"])
+    if "image_weather" in files:
+        files["image_weather"] = add_time_parts(files["image_weather"], "capture_timestamp")
+        files["image_weather"] = number_columns(files["image_weather"], [
+            "rain_mm", "precipitation_mm", "humidity_percent", "temperature_c",
+            "cloud_cover_percent", "wind_speed_kmh",
+        ])
+    if "weather_hourly" in files:
+        files["weather_hourly"] = add_time_parts(files["weather_hourly"], "timestamp")
+    if "traffic_incidents" in files:
+        files["traffic_incidents"] = add_time_parts(files["traffic_incidents"], "timestamp")
+        files["traffic_incidents"] = number_columns(files["traffic_incidents"], [
+            "latitude", "longitude", "distance_to_camera_m", "fatalities", "total_injuries",
+        ])
+    if "flood_risk" in files:
+        files["flood_risk"] = number_columns(files["flood_risk"], [
+            "latitude", "longitude", "distance_to_camera_m", "nearest_camera_id",
+        ])
+    if "nearby_places" in files:
+        files["nearby_places"] = number_columns(files["nearby_places"], ["latitude", "longitude", "distance_m"])
+    if "historical_events" in files:
+        files["historical_events"]["start_date"] = pd.to_datetime(files["historical_events"]["start_date"], errors="coerce")
+        files["historical_events"]["end_date"] = pd.to_datetime(files["historical_events"]["end_date"], errors="coerce")
+    if "school_calendar" in files:
+        files["school_calendar"]["start_date"] = pd.to_datetime(files["school_calendar"]["start_date"], errors="coerce")
+        files["school_calendar"]["end_date"] = pd.to_datetime(files["school_calendar"]["end_date"], errors="coerce")
+    if "calendar" in files:
+        files["calendar"]["date"] = pd.to_datetime(files["calendar"]["date"], errors="coerce")
+    sources = files.get("data_sources_quality", pd.DataFrame())
+    return {"traffic": traffic, "info": info, "files": files, "sources": sources}
+
+
+def camera_summary(table):
+    if table.empty:
+        return pd.DataFrame()
+
+    def mean_if(day_type):
+        return lambda values: values[table.loc[values.index, "day_type"].eq(day_type)].mean()
+
+    result = table.groupby(["camera_id", "location", "latitude", "longitude"], dropna=False).agg(
+        average_density=("traffic_density_pct", "mean"),
+        average_cars=("car_volume", "mean"),
+        average_motorcycles=("motorcycle_volume", "mean"),
+        weekday_density=("traffic_density_pct", mean_if("Weekday")),
+        weekend_density=("traffic_density_pct", mean_if("Weekend")),
+        frames=("traffic_density_pct", "size"),
+    ).reset_index()
+    result["weekday_weekend_gap"] = result["weekday_density"] - result["weekend_density"]
+    result["motorcycle_car_ratio"] = result["average_motorcycles"].div(result["average_cars"].where(result["average_cars"] > 0))
+    return result
+
+
+def sorted_camera_ids(values):
+    return sorted(values, key=lambda value: int(value) if str(value).isdigit() else str(value))
+
+
+def apply_filters(table, date_range, hour_range, cameras):
+    if table.empty:
+        return table
+    start_date, end_date = date_range
+    selected = table[table["date"].between(start_date, end_date)].copy()
+    selected = selected[selected["hour"].between(hour_range[0], hour_range[1])]
+    if cameras:
+        selected = selected[selected["camera_id"].isin(cameras)]
+    return selected
+
+
+def level_columns(table, metric):
+    table = table.copy()
+    table["metric_value"] = pd.to_numeric(table[metric], errors="coerce").fillna(0)
+    table["traffic_level"] = pd.cut(
+        table["metric_value"].rank(pct=True, method="average"),
+        bins=[0, .2, .4, .6, .8, 1],
+        labels=["Least", "Less", "Medium", "High", "Highest"],
+        include_lowest=True,
+    ).astype(str)
+    table["color"] = table["traffic_level"].map(LEVEL_COLORS)
+    return table
+
+
+@st.cache_data(ttl=604800, show_spinner=False)
+def fetch_osm_roads(coords):
+    if not coords:
+        return pd.DataFrame(columns=["path", "highway", "name"])
+    latitudes = [item[1] for item in coords]
+    longitudes = [item[2] for item in coords]
+    south, north = min(latitudes) - .015, max(latitudes) + .015
+    west, east = min(longitudes) - .015, max(longitudes) + .015
+    query = f"""
+    [out:json][timeout:30];
+    way[highway~\"motorway|trunk|primary|secondary|tertiary|unclassified|residential\"]
+      ({south},{west},{north},{east});
+    out geom;
+    """
+    try:
+        response = requests.post(
+            "https://overpass-api.de/api/interpreter",
+            data={"data": query},
+            headers={"User-Agent": "Bangkok-CCTV-Traffic-Intelligence/1.0"},
+            timeout=35,
+        )
+        response.raise_for_status()
+    except requests.RequestException:
+        return pd.DataFrame(columns=["path", "highway", "name"])
+    rows = []
+    for element in response.json().get("elements", []):
+        geometry = element.get("geometry", [])
+        if len(geometry) >= 2:
+            tags = element.get("tags", {})
+            rows.append({
+                "path": [[point["lon"], point["lat"]] for point in geometry],
+                "highway": tags.get("highway", "road"),
+                "name": tags.get("name", "Unnamed road"),
+            })
+    return pd.DataFrame(rows)
+
+
+def assign_roads_to_cameras(roads, locations):
+    if roads.empty or locations.empty:
+        return pd.DataFrame()
+    cameras = list(locations[[
+        "camera_id", "location", "latitude", "longitude", "metric_value", "traffic_level", "color",
+    ]].itertuples(index=False))
+    lon_scale = 111320 * cos(radians(float(locations["latitude"].mean())))
+    selected = []
+    for road in roads.itertuples(index=False):
+        best, distance = None, float("inf")
+        for camera in cameras:
+            distance_to_camera = min(
+                (((lat - camera.latitude) * 111320) ** 2 + ((lon - camera.longitude) * lon_scale) ** 2) ** .5
+                for lon, lat in road.path
+            )
+            if distance_to_camera < distance:
+                best, distance = camera, distance_to_camera
+        if best is not None and distance <= 250:
+            selected.append({
+                "path": road.path, "highway": road.highway, "name": road.name,
+                "camera_id": best.camera_id, "location": best.location,
+                "metric_value": best.metric_value, "traffic_level": best.traffic_level,
+                "color": best.color,
+            })
+    return pd.DataFrame(selected)
+
+
+def render_camera_map(summary, metric, metric_title, height=450):
+    if summary.empty:
+        st.info("No camera coordinates match the current filters.")
+        return
+    locations = summary.dropna(subset=["latitude", "longitude"]).copy()
+    if locations.empty:
+        st.info("Camera coordinates are unavailable for this selection.")
+        return
+    locations = level_columns(locations, metric)
+    coords = tuple((row.camera_id, float(row.latitude), float(row.longitude)) for row in locations.itertuples())
+    roads = fetch_osm_roads(coords)
+    layers = []
+    if not roads.empty:
+        layers.append(pdk.Layer(
+            "PathLayer", data=roads, get_path="path", get_color=[115, 125, 135, 120],
+            width_min_pixels=1, pickable=False,
+        ))
+        road_segments = assign_roads_to_cameras(roads, locations)
+        if not road_segments.empty:
+            layers.append(pdk.Layer(
+                "PathLayer", data=road_segments, get_path="path", get_color="color",
+                get_width=8, width_units="pixels", width_min_pixels=3, width_max_pixels=14,
+                min_zoom=11.0, pickable=True,
+            ))
+    layers.append(pdk.Layer(
+        "ScatterplotLayer", data=locations,
+        get_position="[longitude, latitude]", get_radius=350,
+        get_fill_color="color", get_line_color=[255, 255, 255, 230],
+        line_width_min_pixels=2, max_zoom=11.2, pickable=True,
+    ))
+    view = pdk.ViewState(
+        latitude=float(locations["latitude"].mean()),
+        longitude=float(locations["longitude"].mean()), zoom=10.5,
+    )
+    st.pydeck_chart(pdk.Deck(
+        map_style=None, initial_view_state=view, layers=layers,
+        tooltip={"html": f"<b>{{camera_id}}</b><br/>{{location}}<br/>{metric_title}: {{{metric}}}<br/>Level: {{traffic_level}}"},
+    ), height=height, width="stretch")
+    if roads.empty:
+        st.caption("OpenStreetMap road geometry was unavailable; camera points remain available.")
+    else:
+        st.caption("Zoom out for camera points and zoom in for colored road segments. Road geometry © OpenStreetMap contributors.")
+    legend = " &nbsp; ".join(
+        f"<span style='color:rgb({c[0]},{c[1]},{c[2]});font-weight:700'>● {label}</span>"
+        for label, c in LEVEL_COLORS.items()
+    )
+    st.markdown(f"**{metric_title} scale:** {legend}", unsafe_allow_html=True)
+
+
+def render_simple_map(camera, places=None, incidents=None, flood=None, height=420):
+    layers = []
+    center = pd.DataFrame([camera])
+    layers.append(pdk.Layer(
+        "ScatterplotLayer", data=center, get_position="[longitude, latitude]",
+        get_radius=260, get_fill_color=[15, 118, 110, 240], get_line_color=[255, 255, 255, 255],
+        line_width_min_pixels=2, pickable=True,
+    ))
+    if places is not None and not places.empty:
+        places = places.dropna(subset=["latitude", "longitude"]).copy()
+        layers.append(pdk.Layer(
+            "ScatterplotLayer", data=places, get_position="[longitude, latitude]",
+            get_radius=75, get_fill_color=[212, 154, 42, 210], pickable=True,
+        ))
+    if incidents is not None and not incidents.empty:
+        incidents = incidents.dropna(subset=["latitude", "longitude"]).copy()
+        layers.append(pdk.Layer(
+            "ScatterplotLayer", data=incidents, get_position="[longitude, latitude]",
+            get_radius=130, get_fill_color=[194, 65, 58, 220], pickable=True,
+        ))
+    if flood is not None and not flood.empty:
+        flood = flood.dropna(subset=["latitude", "longitude"]).copy()
+        layers.append(pdk.Layer(
+            "ScatterplotLayer", data=flood, get_position="[longitude, latitude]",
+            get_radius=110, get_fill_color=[70, 105, 165, 170], pickable=True,
+        ))
+    view = pdk.ViewState(latitude=float(camera["latitude"]), longitude=float(camera["longitude"]), zoom=13)
+    st.pydeck_chart(pdk.Deck(
+        map_style=None, initial_view_state=view, layers=layers,
+        tooltip={"html": "<b>{place_name}</b><br/>{place_category}<br/>Distance: {distance_m} m"},
+    ), height=height, width="stretch")
+
+
+def finish_chart(fig, height=350):
+    fig.update_layout(
+        template="plotly_white", height=height, margin=dict(l=12, r=12, t=48, b=12),
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Arial", color=INK),
+        legend=dict(
+            orientation="h", y=1.08, x=0,
+            font=dict(color=INK),
+            title=dict(font=dict(color=INK)),
+        ),
+    )
+    fig.update_xaxes(color=INK, tickfont=dict(color=INK), title_font=dict(color=INK), gridcolor="#D9E2EC")
+    fig.update_yaxes(color=INK, tickfont=dict(color=INK), title_font=dict(color=INK), gridcolor="#D9E2EC")
+    fig.update_coloraxes(colorbar=dict(
+        tickfont=dict(color=INK),
+        title_font=dict(color=INK),
+    ))
+    return fig
+
+
+def hourly_traffic(table):
+    return table.groupby(["date", "hour", "day_type"], as_index=False).agg(
+        traffic_density_pct=("traffic_density_pct", "mean"),
+        car_volume=("car_volume", "mean"), motorcycle_volume=("motorcycle_volume", "mean"),
+        frames=("traffic_density_pct", "size"),
+    )
+
+
+def hourly_weather(context, table):
+    weather = context["files"].get("image_weather", pd.DataFrame())
+    if weather.empty:
+        return pd.DataFrame()
+    weather = weather[weather["camera_id"].isin(table["camera_id"].unique())].copy()
+    weather = weather.groupby(["camera_id", "date", "hour"], as_index=False).agg(
+        rain_mm=("rain_mm", "mean"), precipitation_mm=("precipitation_mm", "mean"),
+        humidity_percent=("humidity_percent", "mean"), temperature_c=("temperature_c", "mean"),
+        cloud_cover_percent=("cloud_cover_percent", "mean"), wind_speed_kmh=("wind_speed_kmh", "mean"),
+    )
+    traffic = table.groupby(["camera_id", "date", "hour"], as_index=False).agg(
+        traffic_density_pct=("traffic_density_pct", "mean"), car_volume=("car_volume", "mean"),
+    )
+    return traffic.merge(weather, on=["camera_id", "date", "hour"], how="inner")
+
+
+def hourly_pm(context, table):
+    pm = context["files"].get("air_quality_modeled_hourly", pd.DataFrame())
+    if pm.empty:
+        return pd.DataFrame()
+    pm = pm[pm["camera_id"].isin(table["camera_id"].unique())]
+    pm = pm.groupby(["camera_id", "date", "hour"], as_index=False)["pm25_ugm3"].mean()
+    traffic = table.groupby(["camera_id", "date", "hour"], as_index=False).agg(
+        traffic_density_pct=("traffic_density_pct", "mean"), car_volume=("car_volume", "mean"),
+    )
+    return traffic.merge(pm, on=["camera_id", "date", "hour"], how="inner")
+
+
+def regression_summary(table, x, y):
+    data = table[[x, y]].dropna()
+    if len(data) < 10 or data[x].nunique() < 2:
+        return None
+    train, test = train_test_split(data, test_size=.25, random_state=42)
+    model = LinearRegression().fit(train[[x]], train[y])
+    predicted = model.predict(test[[x]])
+    correlation = data[x].corr(data[y])
+    line_x = np.linspace(float(data[x].min()), float(data[x].max()), 50)
+    line = pd.DataFrame({x: line_x, y: model.predict(line_x.reshape(-1, 1))})
+    return {
+        "data": data, "line": line, "r2": r2_score(test[y], predicted),
+        "correlation": correlation, "slope": float(model.coef_[0]), "n": len(data),
+    }
+
+
+def camera_event_distances(camera, events):
+    if events.empty or "venue_latitude" not in events:
+        return pd.DataFrame()
+    events = events.dropna(subset=["venue_latitude", "venue_longitude"]).copy()
+    lat1, lon1 = radians(float(camera["latitude"])), radians(float(camera["longitude"]))
+    lat2 = np.radians(events["venue_latitude"].astype(float))
+    lon2 = np.radians(events["venue_longitude"].astype(float))
+    dlat, dlon = lat2 - lat1, lon2 - lon1
+    a = np.sin(dlat / 2) ** 2 + cos(lat1) * np.cos(lat2) * np.sin(dlon / 2) ** 2
+    events["distance_m"] = 6371000 * 2 * np.arcsin(np.sqrt(a))
+    return events.sort_values("distance_m")
+
+
+def inject_style():
+    st.markdown(
+        f"""
+        <style>
+        .stApp {{ background: #F7FAFC; color: {INK}; }}
+        [data-testid="stSidebar"] {{ background: {NAVY}; }}
+        [data-testid="stSidebar"] * {{ color: #F0F4F8 !important; }}
+        [data-testid="stAppViewContainer"] {{ color: {INK}; }}
+        [data-testid="stAppViewContainer"] [data-testid="stMetric"] {{ background: white; border: 1px solid #D9E2EC; border-radius: 12px; padding: 14px 16px; }}
+        [data-testid="stAppViewContainer"] [data-testid="stMetricLabel"],
+        [data-testid="stAppViewContainer"] [data-testid="stMetricLabel"] *,
+        [data-testid="stAppViewContainer"] [data-testid="stMetricLabel"] p {{ color: {INK} !important; -webkit-text-fill-color: {INK} !important; }}
+        [data-testid="stAppViewContainer"] [data-testid="stMetricValue"],
+        [data-testid="stAppViewContainer"] [data-testid="stMetricValue"] *,
+        [data-testid="stAppViewContainer"] [data-testid="stMetricValue"] div,
+        [data-testid="stAppViewContainer"] [data-testid="stMetricValue"] p {{ color: {NAVY} !important; -webkit-text-fill-color: {NAVY} !important; }}
+        [data-testid="stAppViewContainer"] [data-testid="stMetricDelta"],
+        [data-testid="stAppViewContainer"] [data-testid="stMetricDelta"] * {{ color: {TEAL} !important; -webkit-text-fill-color: {TEAL} !important; }}
+        [data-testid="stAppViewContainer"] [data-testid="stMarkdownContainer"],
+        [data-testid="stAppViewContainer"] [data-testid="stCaptionContainer"] {{ color: {INK} !important; }}
+        [data-testid="stAppViewContainer"] [data-testid="stDataFrame"],
+        [data-testid="stAppViewContainer"] [data-testid="stTable"] {{ color: {INK} !important; }}
+        [data-testid="stAppViewContainer"] [data-testid="stDataFrame"] [role="gridcell"],
+        [data-testid="stAppViewContainer"] [data-testid="stDataFrame"] [role="columnheader"] {{ color: {INK} !important; background: white !important; }}
+        [data-testid="stAppViewContainer"] label {{ color: {INK} !important; }}
+        [data-testid="stAppViewContainer"] [class*="caption"],
+        [data-testid="stAppViewContainer"] [class*="Caption"] {{ color: {INK} !important; }}
+        [data-testid="stAppViewContainer"] h1,
+        [data-testid="stAppViewContainer"] h1 *,
+        [data-testid="stAppViewContainer"] h2,
+        [data-testid="stAppViewContainer"] h2 *,
+        [data-testid="stAppViewContainer"] h3,
+        [data-testid="stAppViewContainer"] h3 * {{ color: {NAVY} !important; -webkit-text-fill-color: {NAVY} !important; letter-spacing: -0.02em; }}
+        .intel-kicker {{ color: {TEAL}; font-size: .78rem; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; }}
+        .intel-subtitle {{ color: {MUTED}; font-size: 1.05rem; margin-top: -12px; }}
+        .insight-box {{ background: {TEAL_LIGHT}; border-left: 4px solid {TEAL}; padding: 14px 18px; border-radius: 8px; margin: 12px 0 18px; }}
+        .source-note {{ color: {MUTED}; font-size: .82rem; }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def sidebar_controls(context):
+    traffic = context["traffic"]
+    min_date, max_date = traffic["date"].min(), traffic["date"].max()
+    camera_options = sorted_camera_ids(traffic["camera_id"].dropna().unique())
+    with st.sidebar:
+        st.markdown("### BANGKOK TRAFFIC INTELLIGENCE")
+        page = st.radio(
+            "Navigate",
+            ["Project Overview", "Camera Explorer", "Traffic Patterns", "External Context", "External Factors", "Sources & Methodology"],
+            label_visibility="collapsed",
+        )
+        st.divider()
+        st.markdown("**Global filters**")
+        dates = st.date_input("Study dates", (min_date, max_date), min_value=min_date, max_value=max_date)
+        if isinstance(dates, tuple) and len(dates) == 2:
+            date_range = dates
+        elif isinstance(dates, list) and len(dates) == 2:
+            date_range = (dates[0], dates[1])
+        else:
+            date_range = (dates, dates)
+        hours = st.slider("Capture hours", 0, 23, (0, 23))
+        selected_cameras = st.multiselect("Camera IDs", camera_options)
+        st.caption("Filters affect all analytical pages. CCTV density is a normalized image-based measure, not vehicle flow.")
+    return page, date_range, hours, selected_cameras
+
+
+def page_header(kicker, title, subtitle):
+    st.markdown(f"<div class='intel-kicker'>{kicker}</div>", unsafe_allow_html=True)
+    st.title(title)
+    st.markdown(f"<div class='intel-subtitle'>{subtitle}</div>", unsafe_allow_html=True)
+
+
+def render_overview(context, filtered, full):
+    page_header("PROJECT OVERVIEW", "Bangkok Traffic Intelligence", "Understanding urban mobility through computer vision and contextual data")
+    summary = camera_summary(filtered)
+    all_summary = camera_summary(full)
+    sources = context["sources"]
+    available_sources = int(sources["status"].eq("available").sum()) if not sources.empty and "status" in sources else 0
+    total_manifest = len(context["files"].get("image_manifest", pd.DataFrame()))
+    highest = all_summary.loc[all_summary["average_density"].idxmax()] if not all_summary.empty else None
+    lowest = all_summary.loc[all_summary["average_density"].idxmin()] if not all_summary.empty else None
+    ratio = all_summary.dropna(subset=["motorcycle_car_ratio"])
+    ratio_high = ratio.loc[ratio["motorcycle_car_ratio"].idxmax()] if not ratio.empty else None
+    period_start = pd.Timestamp(full.date.min())
+    period_end = pd.Timestamp(full.date.max())
+    period_label = f"{period_start:%d}–{period_end:%d} {period_end:%b %Y}"
+    cards = st.columns(4)
+    cards[0].metric("CCTV camera angles", f"{full.camera_id.nunique():,}")
+    cards[1].metric("Analyzed CCTV frames", f"{len(full):,}", f"{total_manifest:,} in source manifest" if total_manifest else None)
+    cards[2].metric("Study period", period_label)
+    cards[3].metric("External context groups", f"{available_sources} available", f"of {len(sources)} cataloged groups")
+    cards[3].caption("Weather, PM2.5, OSM, flood-risk, incidents and calendar data.")
+    if highest is not None:
+        st.markdown(
+            f"<div class='insight-box'><b>What stands out:</b> camera <b>{highest.camera_id}</b> ({highest.location}) has the highest mean normalized vehicle density at <b>{highest.average_density:.1f}%</b>. "
+            f"The lowest is camera <b>{lowest.camera_id}</b> at <b>{lowest.average_density:.1f}%</b>. "
+            + (f"The highest motorcycle-to-car ratio is <b>{ratio_high.motorcycle_car_ratio:.2f}:1</b> at camera <b>{ratio_high.camera_id}</b>." if ratio_high is not None else "Motorcycle-to-car ratios are unavailable.")
+            + "</div>", unsafe_allow_html=True,
+        )
+    left, right = st.columns([1.35, 1])
+    with left:
+        st.subheader("Where camera-measured density is concentrated")
+        render_camera_map(all_summary, "average_density", "Average CCTV vehicle density (%)")
+    with right:
+        st.subheader("Highest-density camera angles")
+        ranking = all_summary.sort_values("average_density", ascending=False).head(10).copy()
+        ranking["camera_label"] = ranking["camera_id"] + " · " + ranking["location"].str.slice(0, 28)
+        fig = px.bar(ranking.sort_values("average_density"), x="average_density", y="camera_label", orientation="h", color="average_density", color_continuous_scale=[[0, "#8BB9B2"], [1, RED]], labels={"average_density": "Mean density (%)", "camera_label": ""})
+        st.plotly_chart(finish_chart(fig, 390), use_container_width=True, config={"displayModeBar": False})
+    st.subheader("Overall traffic pattern")
+    daily = filtered.groupby("date", as_index=False).agg(density=("traffic_density_pct", "mean"), frames=("traffic_density_pct", "size"))
+    if not daily.empty:
+        fig = px.line(daily, x="date", y="density", markers=True, labels={"density": "Mean normalized density (%)", "date": "Date"})
+        weekend_dates = pd.to_datetime(daily.loc[pd.to_datetime(daily["date"]).dt.dayofweek >= 5, "date"])
+        if not weekend_dates.empty:
+            fig.add_vrect(
+                x0=weekend_dates.min() - pd.Timedelta(hours=12),
+                x1=weekend_dates.max() + pd.Timedelta(hours=12),
+                fillcolor=TEAL_LIGHT, opacity=.75, line_width=0, layer="below",
+            )
+        st.plotly_chart(finish_chart(fig, 300), use_container_width=True, config={"displayModeBar": False})
+        st.caption("Weekend days are shaded in teal; weekdays remain unshaded.")
+    st.caption("The map and charts summarize detections in sampled CCTV images. They do not establish road throughput or congestion without calibrated flow data.")
+
+
+def render_camera_explorer(context, filtered, full):
+    page_header("CAMERA EXPLORER", "Inspect one CCTV angle", "Combine the image evidence with nearby environmental and geographic context")
+    camera_ids = sorted_camera_ids(filtered["camera_id"].unique())
+    if not camera_ids:
+        st.info("No cameras match the current filters.")
+        return
+    camera_id = st.selectbox("Camera angle", camera_ids, format_func=lambda value: f"Camera {value}")
+    selected = filtered[filtered["camera_id"].eq(camera_id)].sort_values("local_time")
+    summary = camera_summary(selected)
+    if summary.empty:
+        st.info("No processed rows are available for this camera in the selected period.")
+        return
+    row = summary.iloc[0]
+    weather = hourly_weather(context, selected)
+    pm = hourly_pm(context, selected)
+    hourly_density = selected.groupby(["date", "hour"], as_index=False)["traffic_density_pct"].mean()
+    metrics = st.columns(4)
+    metrics[0].metric("Mean normalized density", f"{row.average_density:.1f}%")
+    metrics[1].metric("Cars per frame", f"{row.average_cars:.2f}")
+    metrics[2].metric("Motorcycles per frame", f"{row.average_motorcycles:.2f}")
+    metrics[3].metric("Frames in selection", f"{int(row.frames):,}")
+    if not hourly_density.empty:
+        highest_time = hourly_density.loc[hourly_density["traffic_density_pct"].idxmax()]
+        lowest_time = hourly_density.loc[hourly_density["traffic_density_pct"].idxmin()]
+        time_cards = st.columns(2)
+        time_cards[0].metric(
+            "Most congested time*",
+            f"{pd.Timestamp(highest_time['date']):%d %b} · {int(highest_time['hour']):02d}:00",
+            f"{highest_time['traffic_density_pct']:.1f}% normalized density",
+        )
+        time_cards[1].metric(
+            "Least congested time*",
+            f"{pd.Timestamp(lowest_time['date']):%d %b} · {int(lowest_time['hour']):02d}:00",
+            f"{lowest_time['traffic_density_pct']:.1f}% normalized density",
+        )
+        st.caption("*These are the highest and lowest mean density periods for the selected camera and filters; they are not calibrated congestion or travel-time measurements.")
+    st.markdown(f"**{row.location}** · {row.latitude:.5f}, {row.longitude:.5f}")
+    left, right = st.columns([1.05, 1.2])
+    with left:
+        st.subheader("Camera location")
+        render_camera_map(summary, "average_density", "Average density (%)", height=390)
+    with right:
+        st.subheader("CCTV frame preview")
+        image_names = selected["image"].dropna().tolist()
+        if image_names:
+            image_name = st.selectbox("Frame", image_names, format_func=lambda value: Path(value).name)
+            image_path = IMAGE_ROOT / image_name
+            if image_path.is_file():
+                st.image(Image.open(image_path).convert("RGB"), caption=Path(image_name).name, use_container_width=True)
+            else:
+                st.warning(f"Image not found in the cleaned image folder: {image_path}")
+        else:
+            st.info("No image filename is available for this selection.")
+    st.subheader("Camera time series")
+    hourly = hourly_density.copy()
+    hourly["hour_label"] = hourly["date"].astype(str) + " " + hourly["hour"].astype(str).str.zfill(2) + ":00"
+    fig = px.line(hourly, x="hour_label", y="traffic_density_pct", markers=True, labels={"hour_label": "Local hour", "traffic_density_pct": "Normalized density (%)"})
+    st.plotly_chart(finish_chart(fig, 300), use_container_width=True, config={"displayModeBar": False})
+    ext = context["files"].get("camera_external_features", pd.DataFrame())
+    ext_row = ext[ext["camera_id"].eq(camera_id)] if not ext.empty and "camera_id" in ext else pd.DataFrame()
+    if not ext_row.empty:
+        ext_row = ext_row.iloc[0]
+        st.subheader("Nearby context")
+        a, b, c, d = st.columns(4)
+        a.metric("Schools within 500 m", _format_value(ext_row.get("schools_within_500m")))
+        b.metric("Bus stops within 500 m", _format_value(ext_row.get("bus_stops_within_500m")))
+        c.metric("Traffic signals within 300 m", _format_value(ext_row.get("traffic_signals_within_300m")))
+        d.metric("Flood-risk locations within 500 m", _format_value(ext_row.get("flood_risk_locations_within_500m")))
+        st.caption("Facility and road values are static or proximity-based OSM/BMA context; they are not verified descriptions of every visible scene.")
+    detail_left, detail_right = st.columns(2)
+    with detail_left:
+        st.subheader("Weather and air quality")
+        if not weather.empty:
+            st.write(f"Mean temperature: **{weather.temperature_c.mean():.1f} °C** · rainfall: **{weather.rain_mm.sum():.1f} mm**")
+        if not pm.empty:
+            st.write(f"Mean modeled PM2.5: **{pm.pm25_ugm3.mean():.1f} µg/m³**")
+        if weather.empty and pm.empty:
+            st.info("No matched local weather or modeled PM2.5 rows are available.")
+    with detail_right:
+        incidents = context["files"].get("traffic_incidents", pd.DataFrame())
+        if not incidents.empty:
+            incidents = incidents[(incidents.get("nearest_camera_id") == float(camera_id)) & (incidents["distance_to_camera_m"] <= 1000)]
+        st.subheader("Nearby recorded incidents")
+        if incidents is not None and not incidents.empty:
+            st.dataframe(incidents[["date", "time", "road_name", "distance_to_camera_m", "total_injuries"]], hide_index=True, use_container_width=True)
+        else:
+            st.caption("No incident record is within 1 km by the saved proximity match. Missing records do not prove that no incident occurred.")
+
+
+def render_traffic_patterns(context, filtered):
+    page_header("TRAFFIC PATTERNS", "When and where density changes", "Compare normalized image-based vehicle density across time, camera angles and vehicle groups")
+    summary = camera_summary(filtered)
+    if summary.empty:
+        st.info("No traffic rows match the current filters.")
+        return
+    peak = filtered.groupby(["day_type", "hour"], as_index=False)["traffic_density_pct"].mean()
+    left, right = st.columns([1.2, 1])
+    with left:
+        fig = px.line(peak, x="hour", y="traffic_density_pct", color="day_type", markers=True, labels={"traffic_density_pct": "Mean normalized density (%)", "hour": "Hour of day", "day_type": "Day type"}, color_discrete_map={"Weekday": NAVY, "Weekend": AMBER})
+        st.plotly_chart(finish_chart(fig, 360), use_container_width=True, config={"displayModeBar": False})
+    with right:
+        peak_rows = peak.loc[peak.groupby("day_type")["traffic_density_pct"].idxmax()].copy()
+        peak_rows["hour"] = peak_rows["hour"].map(lambda value: f"{int(value):02d}:00")
+        st.dataframe(peak_rows.rename(columns={"day_type": "Day type", "hour": "Peak hour", "traffic_density_pct": "Mean density (%)"}), hide_index=True, use_container_width=True)
+        st.caption("Peak periods describe the highest mean density in this selected sample, not measured queue length or travel delay.")
+    st.subheader("Weekly density heatmap")
+    weekly = filtered.groupby(["weekday", "hour"], as_index=False)["traffic_density_pct"].mean()
+    order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    fig = px.density_heatmap(weekly, x="hour", y="weekday", z="traffic_density_pct", category_orders={"weekday": order}, color_continuous_scale=[[0, "#D9F3F0"], [.5, "#5EA7A0"], [1, RED]], labels={"traffic_density_pct": "Density (%)", "hour": "Hour", "weekday": "Day"})
+    st.plotly_chart(finish_chart(fig, 330), use_container_width=True, config={"displayModeBar": False})
+    st.subheader("Camera behavior clusters")
+    profile = filtered.pivot_table(index="camera_id", columns=["day_type", "hour"], values="traffic_density_pct", aggfunc="mean")
+    if len(profile) >= 3:
+        expected = pd.MultiIndex.from_product([["Weekday", "Weekend"], range(24)])
+        profile = profile.reindex(columns=expected).fillna(profile.mean()).fillna(0)
+        from sklearn.cluster import KMeans
+        model = KMeans(n_clusters=min(3, len(profile)), n_init=10, random_state=42)
+        clustered = pd.DataFrame({"camera_id": profile.index.astype(str), "cluster": model.fit_predict(profile)})
+        clustered = clustered.merge(summary[["camera_id", "location", "average_density", "weekday_weekend_gap"]], on="camera_id", how="left")
+        gaps = {cluster: model.cluster_centers_[cluster][:24].mean() - model.cluster_centers_[cluster][24:].mean() for cluster in range(model.n_clusters)}
+        ordered = sorted(gaps, key=gaps.get)
+        names = {ordered[0]: "Weekend hotspot pattern", ordered[-1]: "Weekday work-zone pattern"}
+        clustered["behavior"] = clustered["cluster"].map(lambda value: names.get(value, "Balanced pattern"))
+        st.dataframe(clustered.sort_values(["behavior", "average_density"], ascending=[True, False]), hide_index=True, use_container_width=True)
+        st.caption("Clusters summarize similar weekday/weekend hourly profiles. They are descriptive groupings, not labels of land use or purpose.")
+    else:
+        st.info("At least three cameras are needed for behavior clustering.")
+    st.subheader("Vehicle group comparison")
+    vehicle = summary.melt(id_vars=["camera_id", "location"], value_vars=["average_cars", "average_motorcycles"], var_name="vehicle_group", value_name="average_volume")
+    vehicle["vehicle_group"] = vehicle["vehicle_group"].map({"average_cars": "Cars / large vehicles", "average_motorcycles": "Motorcycles"})
+    fig = px.bar(vehicle.sort_values("average_volume", ascending=False).head(24), x="average_volume", y="camera_id", color="vehicle_group", orientation="h", barmode="group", labels={"average_volume": "Average detections per frame", "camera_id": "Camera", "vehicle_group": "Vehicle group"}, color_discrete_map={"Cars / large vehicles": TEAL, "Motorcycles": AMBER})
+    st.plotly_chart(finish_chart(fig, 480), use_container_width=True, config={"displayModeBar": False})
+
+
+def _format_value(value):
+    return "Unavailable" if pd.isna(value) else f"{value:.0f}"
+
+
+def render_external_context(context, filtered):
+    page_header("EXTERNAL DATA & CONTEXT", "Add context to the CCTV signal", "Explore weather, air quality, geography, risk, incidents and recorded events without treating them as automatic explanations")
+    files = context["files"]
+    sources = context["sources"]
+    available = int(sources["status"].eq("available").sum()) if not sources.empty and "status" in sources else 0
+    cards = st.columns(4)
+    cards[0].metric("Available source groups", available)
+    cards[1].metric("External CSV files", len(files))
+    cards[2].metric("Cameras with context", int(files.get("camera_external_features", pd.DataFrame()).get("camera_id", pd.Series(dtype=str)).nunique()))
+    cards[3].metric("Study dates covered", f"{filtered.date.min()} → {filtered.date.max()}")
+    category = st.selectbox("Choose a context category", ["Weather conditions", "Modeled air quality", "Nearby facilities", "Road infrastructure", "Flood susceptibility", "Traffic incidents", "Calendar, schools and events"])
+    if category == "Weather conditions":
+        weather = hourly_weather(context, filtered)
+        st.subheader("Weather matched to CCTV capture hours")
+        if weather.empty:
+            st.info("No matched weather rows are available.")
+            return
+        metric = st.selectbox("Weather variable", ["temperature_c", "rain_mm", "humidity_percent", "cloud_cover_percent", "wind_speed_kmh"], format_func=lambda value: {"temperature_c": "Temperature (°C)", "rain_mm": "Rainfall (mm)", "humidity_percent": "Relative humidity (%)", "cloud_cover_percent": "Cloud cover (%)", "wind_speed_kmh": "Wind speed (km/h)"}[value])
+        trend = weather.groupby(["date", "hour"], as_index=False)[metric].mean()
+        trend["time"] = pd.to_datetime(trend["date"].astype(str) + " " + trend["hour"].astype(str) + ":00")
+        fig = px.line(trend, x="time", y=metric, markers=True, labels={metric: metric.replace("_", " ").title(), "time": "Local time"})
+        st.plotly_chart(finish_chart(fig, 340), use_container_width=True, config={"displayModeBar": False})
+        comparison = weather.assign(rain_group=np.where(weather["rain_mm"] > 0, "Rain present", "No rain")).groupby("rain_group", as_index=False).agg(mean_density=("traffic_density_pct", "mean"), frames=("traffic_density_pct", "size"))
+        fig = px.bar(comparison, x="rain_group", y="mean_density", text="frames", labels={"rain_group": "Hourly rainfall condition", "mean_density": "Mean normalized density (%)"}, color="rain_group", color_discrete_map={"Rain present": BLUE, "No rain": TEAL})
+        st.plotly_chart(finish_chart(fig, 300), use_container_width=True, config={"displayModeBar": False})
+        st.caption("Weather comes from the saved Open-Meteo historical weather export matched to the nearest camera grid and hour; it is not a station measurement at each camera.")
+    elif category == "Modeled air quality":
+        pm = hourly_pm(context, filtered)
+        if pm.empty:
+            st.info("No modeled PM2.5 rows are available.")
+            return
+        pm_trend = pm.groupby(["date", "hour"], as_index=False)["pm25_ugm3"].mean()
+        pm_trend["time"] = pd.to_datetime(pm_trend["date"].astype(str) + " " + pm_trend["hour"].astype(str) + ":00")
+        fig = px.line(pm_trend, x="time", y="pm25_ugm3", markers=True, labels={"pm25_ugm3": "Modeled PM2.5 (µg/m³)", "time": "Local time"})
+        st.plotly_chart(finish_chart(fig, 330), use_container_width=True, config={"displayModeBar": False})
+        camera_pm = pm.groupby("camera_id", as_index=False)["pm25_ugm3"].mean().merge(camera_summary(filtered)[["camera_id", "location", "latitude", "longitude"]], on="camera_id", how="left")
+        camera_pm = camera_pm.rename(columns={"pm25_ugm3": "average_pm25"})
+        render_camera_map(camera_pm.rename(columns={"average_pm25": "metric_for_map"}), "metric_for_map", "Average modeled PM2.5 (µg/m³)")
+        st.caption("This is modeled PM2.5 from the saved Open-Meteo/CAMS export, not a direct monitoring-station reading. Spatial variation is shown as contextual evidence.")
+    elif category == "Nearby facilities":
+        places = files.get("nearby_places", pd.DataFrame())
+        if places.empty:
+            st.info("No nearby-place data is available.")
+            return
+        camera_ids = sorted_camera_ids(filtered.camera_id.unique())
+        camera_id = st.selectbox("Camera", camera_ids, key="facility_camera")
+        radius = st.slider("Proximity radius (m)", 100, 2000, 500, step=100, key="facility_radius")
+        categories = sorted(places["place_category"].dropna().unique())
+        selected_categories = st.multiselect("Facility categories", categories, default=categories, key="facility_categories")
+        selected_places = places[(places.camera_id == camera_id) & (places.distance_m <= radius) & places.place_category.isin(selected_categories)].copy()
+        info = context["info"].set_index("camera_id").loc[camera_id]
+        st.write(f"**{len(selected_places):,} facilities** within {radius:,} m of camera {camera_id}.")
+        left, right = st.columns([1.2, 1])
+        with left:
+            render_simple_map({"latitude": info.latitude, "longitude": info.longitude}, places=selected_places)
+        with right:
+            if selected_places.empty:
+                st.info("No facilities match this category and radius.")
+            else:
+                breakdown = selected_places.groupby("place_category", as_index=False).size().rename(columns={"size": "facilities"})
+                fig = px.bar(breakdown.sort_values("facilities"), x="facilities", y="place_category", orientation="h", labels={"place_category": "Category", "facilities": "Count"}, color_discrete_sequence=[TEAL])
+                st.plotly_chart(finish_chart(fig, 350), use_container_width=True, config={"displayModeBar": False})
+                st.dataframe(selected_places[["place_name", "place_category", "distance_m"]].head(20), hide_index=True, use_container_width=True)
+        st.caption("Facility counts apply the selected camera, radius and category filters. Many OSM place names are missing in the source export.")
+    elif category == "Road infrastructure":
+        road = files.get("camera_external_features", pd.DataFrame())
+        if road.empty:
+            st.info("No camera road-context data is available.")
+            return
+        road = road.merge(camera_summary(filtered)[["camera_id", "average_density", "location"]], on="camera_id", how="left")
+        st.subheader("Mapped road characteristics")
+        st.caption("These are nearest OSM features and proximity counts; they are not a manual verification of every CCTV frame.")
+        left, right = st.columns(2)
+        with left:
+            counts = road["osm_highway_class"].fillna("Unclassified").value_counts().reset_index()
+            counts.columns = ["road_class", "cameras"]
+            fig = px.bar(counts, x="cameras", y="road_class", orientation="h", labels={"road_class": "Nearest OSM class", "cameras": "Cameras"}, color_discrete_sequence=[TEAL])
+            st.plotly_chart(finish_chart(fig, 330), use_container_width=True, config={"displayModeBar": False})
+        with right:
+            comparison = road.dropna(subset=["average_density"]).copy()
+            comparison["road_class"] = comparison["osm_highway_class"].fillna("Unclassified")
+            fig = px.box(comparison, x="road_class", y="average_density", points="all", labels={"road_class": "Nearest OSM class", "average_density": "Mean normalized density (%)"})
+            st.plotly_chart(finish_chart(fig, 330), use_container_width=True, config={"displayModeBar": False})
+    elif category == "Flood susceptibility":
+        flood = files.get("flood_risk", pd.DataFrame())
+        if flood.empty:
+            st.info("No flood-risk data is available.")
+            return
+        matched = flood.dropna(subset=["nearest_camera_id"]).query("distance_to_camera_m <= 500")
+        cards = st.columns(3)
+        cards[0].metric("Risk locations", f"{len(flood):,}")
+        cards[1].metric("Within 500 m of a camera", f"{len(matched):,}")
+        cards[2].metric("Cameras represented", f"{matched.nearest_camera_id.nunique():,}")
+        camera_summary_flood = camera_summary(filtered)
+        render_camera_map(camera_summary_flood, "average_density", "Average density (%)")
+        st.dataframe(matched[["risk_location_name", "district", "nearest_camera_id", "distance_to_camera_m", "status_detail"]].head(30), hide_index=True, use_container_width=True)
+        st.caption("These are recorded flood-risk locations from BMA open data, not confirmed flooding during the CCTV study period.")
+    elif category == "Traffic incidents":
+        incidents = files.get("traffic_incidents", pd.DataFrame())
+        if incidents.empty:
+            st.info("No traffic-incident data is available.")
+            return
+        incidents = incidents.dropna(subset=["latitude", "longitude"])
+        cards = st.columns(3)
+        cards[0].metric("Incident records with coordinates", f"{len(incidents):,}")
+        cards[1].metric("Nearest-camera matches", f"{incidents.nearest_camera_id.notna().sum():,}")
+        cards[2].metric("Total reported injuries", f"{incidents.total_injuries.fillna(0).sum():.0f}")
+        st.subheader("Recorded incidents during the study period")
+        render_simple_map({"latitude": 13.7563, "longitude": 100.5018}, incidents=incidents)
+        st.dataframe(incidents[["date", "time", "road_name", "incident_type", "nearest_camera_id", "distance_to_camera_m", "total_injuries"]].sort_values("date"), hide_index=True, use_container_width=True)
+        st.caption("TRAMS records are geographically matched by proximity only. Missing incident records do not prove that no incident occurred at a camera.")
+    else:
+        st.subheader("Recorded calendar and event context")
+        events = files.get("historical_events", pd.DataFrame())
+        sports = files.get("sports_events", pd.DataFrame())
+        promotions = files.get("mall_promotions", pd.DataFrame())
+        if not events.empty:
+            timeline = events[["event_name", "start_date", "end_date", "event_category", "venue_name"]].copy()
+            timeline["end_date"] = timeline["end_date"].fillna(timeline["start_date"])
+            fig = px.timeline(timeline, x_start="start_date", x_end="end_date", y="event_name", color="event_category", hover_data=["venue_name"])
+            st.plotly_chart(finish_chart(fig, max(320, 44 * len(timeline))), use_container_width=True, config={"displayModeBar": False})
+        cal = files.get("calendar", pd.DataFrame())
+        schools = files.get("school_calendar", pd.DataFrame())
+        a, b, c = st.columns(3)
+        a.metric("Financial holidays marked", int(cal.get("is_public_holiday", pd.Series(dtype=bool)).fillna(False).sum()) if not cal.empty else 0)
+        b.metric("School calendar rows", len(schools))
+        c.metric("Recorded historical events", len(events))
+        if not schools.empty:
+            st.dataframe(schools[["school_name", "event_type", "event_name", "start_date", "end_date"]], hide_index=True, use_container_width=True)
+        st.caption("Events and school calendars are supplementary records. The saved camera-context files contain no verified event-to-CCTV matches for the current study period.")
+
+
+def render_external_factors(context, filtered):
+    page_header("EXTERNAL FACTORS ANALYSIS", "Test relationships carefully", "Use matched observations to explore associations; correlation is not evidence of causation")
+    factor = st.selectbox("Factor to compare with CCTV density", ["Rainfall", "Temperature", "Humidity", "Cloud cover", "Modeled PM2.5", "Schools within 500 m", "Traffic signals within 300 m", "Flood-risk locations within 500 m", "Nearest OSM road class"])
+    if factor in {"Rainfall", "Temperature", "Humidity", "Cloud cover"}:
+        data = hourly_weather(context, filtered)
+        mapping = {"Rainfall": ("rain_mm", "Hourly rainfall (mm)"), "Temperature": ("temperature_c", "Temperature (°C)"), "Humidity": ("humidity_percent", "Relative humidity (%)"), "Cloud cover": ("cloud_cover_percent", "Cloud cover (%)")}
+        column, label = mapping[factor]
+    elif factor == "Modeled PM2.5":
+        data = hourly_pm(context, filtered)
+        column, label = "pm25_ugm3", "Modeled PM2.5 (µg/m³)"
+    else:
+        data = camera_summary(filtered)
+        features = context["files"].get("camera_external_features", pd.DataFrame())
+        if features.empty:
+            st.info("Camera external features are unavailable.")
+            return
+        data = data.merge(features, on="camera_id", how="left")
+        if factor == "Schools within 500 m":
+            column, label = "schools_within_500m", "Schools within 500 m"
+        elif factor == "Traffic signals within 300 m":
+            column, label = "traffic_signals_within_300m", "Traffic signals within 300 m"
+        elif factor == "Flood-risk locations within 500 m":
+            column, label = "flood_risk_locations_within_500m", "Flood-risk locations within 500 m"
+        else:
+            column, label = "osm_highway_class", "Nearest OSM road class"
+    if data.empty or column not in data:
+        st.info("There is not enough matched data for this factor.")
+        return
+    if factor == "Nearest OSM road class":
+        data = data.dropna(subset=[column, "average_density"])
+        if data.empty:
+            st.info("No road classifications can be compared with the selected cameras.")
+            return
+        st.metric("Camera sample", f"{len(data):,}")
+        fig = px.box(data, x=column, y="average_density", points="all", labels={column: label, "average_density": "Mean normalized density (%)"})
+        st.plotly_chart(finish_chart(fig, 380), use_container_width=True, config={"displayModeBar": False})
+        st.caption("OSM road classes are nearest-feature context and may be footways, steps or other mapped features; interpret this comparison cautiously.")
+        return
+    data = data.dropna(subset=[column, "traffic_density_pct" if "traffic_density_pct" in data else "average_density"])
+    density_column = "traffic_density_pct" if "traffic_density_pct" in data else "average_density"
+    if data.empty:
+        st.info("There are no overlapping non-missing observations for this factor.")
+        return
+    regression = regression_summary(data, column, density_column)
+    if regression is None:
+        st.info("At least ten matched observations and variation in both variables are needed.")
+        return
+    cards = st.columns(3)
+    cards[0].metric("Matched observations", f"{regression['n']:,}")
+    cards[1].metric("Pearson correlation", f"{regression['correlation']:.2f}")
+    cards[2].metric("Holdout R²", f"{regression['r2']:.2f}")
+    fig = px.scatter(regression["data"], x=column, y=density_column, opacity=.55, labels={column: label, density_column: "Normalized density (%)"})
+    fig.add_trace(go.Scatter(x=regression["line"][column], y=regression["line"][density_column], mode="lines", name="Linear fit", line=dict(color=RED, width=3)))
+    st.plotly_chart(finish_chart(fig, 390), use_container_width=True, config={"displayModeBar": False})
+    st.warning("This is an association in the matched sample, not proof that the external factor caused the traffic pattern. Camera design, time of day, weather and missing data can confound the comparison.")
+
+
+def render_sources_methodology(context):
+    page_header("SOURCES & METHODOLOGY", "How the evidence was assembled", "A transparent record of processing, coverage and limitations")
+    traffic = context["traffic"]
+    files = context["files"]
+    sources = context["sources"]
+    cards = st.columns(4)
+    cards[0].metric("Processed CCTV rows", f"{len(traffic):,}")
+    cards[1].metric("Camera angles", f"{traffic.camera_id.nunique():,}")
+    cards[2].metric("External CSV files", f"{len(files):,}")
+    cards[3].metric("Available source groups", int(sources.status.eq("available").sum()) if not sources.empty and "status" in sources else 0)
+    st.subheader("Processing pipeline")
+    steps = [
+        ("01", "CCTV collection", "Image timestamps were parsed from the camera filenames and linked to the camera catalog."),
+        ("02", "Cleaning", "The cleaned image batch and manifest are used for analysis; corrupted or removed frames are not silently recreated."),
+        ("03", "Computer vision", "The saved traffic CSV contains YOLO-derived vehicle detections and LabelMe region assignments produced by the batch workflow."),
+        ("04", "Feature engineering", "Vehicle density is normalized by each camera's saved maximum. Motorcycles carry the workflow's 0.5 density weight."),
+        ("05", "External matching", "Weather and modeled PM2.5 are joined by camera and local hour; facilities, roads, flood-risk points and incidents use spatial proximity fields saved in the exports."),
+        ("06", "Analysis", "Charts compare matched records and report sample sizes, correlations and limitations. They do not claim causation or measured traffic flow."),
+    ]
+    for number, title, description in steps:
+        st.markdown(f"**{number} · {title}**  \n{description}")
+    st.subheader("Source inventory")
+    if sources.empty:
+        st.info("The source inventory CSV is not available.")
+    else:
+        display = sources.copy()
+        display["coverage"] = display["coverage_start"].fillna("—").astype(str) + " → " + display["coverage_end"].fillna("—").astype(str)
+        columns = ["source", "status", "processed_file", "record_count", "coverage", "source_url", "quality_detail"]
+        st.dataframe(display[[column for column in columns if column in display]], hide_index=True, use_container_width=True, column_config={"source_url": st.column_config.LinkColumn("Source URL")})
+    with st.expander("Collection-method note"):
+        st.write("Repository inspection found Requests-based code in traffic_density/app.py for Open-Meteo and Overpass API calls. No BeautifulSoup, Selenium or Playwright collection scripts were present in the project directory, so the exact collection method for the pre-generated webscraped CSVs is unconfirmed. The dashboard therefore reports the provenance stored in each CSV rather than inventing a scraper method.")
+    with st.expander("Important limitations"):
+        st.markdown("""
+        - The study covers 25–31 August 2026 and is based on sampled CCTV images, not continuous vehicle trajectories.
+        - Normalized density is useful for comparing a camera with its own saved maximum, but it is not a calibrated count of vehicles per hour.
+        - Modeled PM2.5 is not a direct sensor measurement, and external factors are observational context.
+        - OSM, BMA flood-risk and incident matches are proximity-based and may not describe what is visible in the camera frame.
+        - Several context exports have limited or empty coverage; the dashboard shows empty-state messages instead of filling missing values.
+        - The available source inventory contains 8 available source groups plus one unavailable catalog row; it does not support claiming 14 active providers from the current files.
+        """)
+    st.download_button("Download source inventory", sources.to_csv(index=False).encode("utf-8-sig") if not sources.empty else b"", "data_sources_quality.csv", "text/csv", disabled=sources.empty)
+
+
+def render_app():
+    st.set_page_config(page_title="Bangkok Traffic Intelligence", page_icon="◈", layout="wide", initial_sidebar_state="expanded")
+    inject_style()
+    context = load_context(str(RESULTS_PATH), str(INFO_PATH), str(EXTERNAL_PATH))
+    traffic = context["traffic"]
+    if traffic.empty:
+        st.error(f"Processed results were not found at {RESULTS_PATH}")
+        return
+    page, date_range, hours, cameras = sidebar_controls(context)
+    filtered = apply_filters(traffic, date_range, hours, cameras)
+    if filtered.empty:
+        st.warning("No processed CCTV rows match the current filters. Widen the date, hour or camera selection.")
+        return
+    if page == "Project Overview":
+        render_overview(context, filtered, traffic)
+    elif page == "Camera Explorer":
+        render_camera_explorer(context, filtered, traffic)
+    elif page == "Traffic Patterns":
+        render_traffic_patterns(context, filtered)
+    elif page == "External Context":
+        render_external_context(context, filtered)
+    elif page == "External Factors":
+        render_external_factors(context, filtered)
+    else:
+        render_sources_methodology(context)
+    st.divider()
+    st.caption("Bangkok Traffic Intelligence · Computer-vision results and saved external context · Interpret relationships as exploratory, not causal.")
+
