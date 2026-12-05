@@ -17,6 +17,7 @@ TIMESTAMP = re.compile(r"_(\d{8})_(\d{6})(?!\d)")
 REGIONS = ("road", "crosswalk", "highway", "background")
 CLASSES = ("car", "motorcycle")
 BREAKDOWN = tuple(f"{r}_{c}" for r in REGIONS for c in CLASSES)
+PEDESTRIAN_BREAKDOWN = tuple(f"{r}_pedestrian_count" for r in REGIONS)
 MOTORCYCLE_WEIGHT = 0.5
 
 
@@ -117,10 +118,16 @@ def cache(path):
 
 
 def frame_counts(detections, has_sidewalk):
-    counts = dict.fromkeys(BREAKDOWN, 0)
+    counts = {key: 0 for key in (*BREAKDOWN, *PEDESTRIAN_BREAKDOWN)}
     for item in detections:
         # People and bicycles are evidence for rider handling, but they are
         # not standalone traffic-density categories in the database.
+        if item["name"] == "person":
+            raw_region = item.get("raw_region", item.get("region", "background"))
+            key = f"{raw_region}_pedestrian_count"
+            if key in counts:
+                counts[key] += 1
+            continue
         if item["name"] not in CLASSES:
             continue
         weight = MOTORCYCLE_WEIGHT if item["name"] == "motorcycle" else 1.0
@@ -128,7 +135,11 @@ def frame_counts(detections, has_sidewalk):
     counts["road_count"] = sum(counts[f"{r}_{c}"] for r in ("road", "crosswalk") for c in CLASSES)
     counts["highway_count"] = sum(counts[f"highway_{c}"] for c in CLASSES)
     counts["sidewalk_pedestrian_count"] = (
-        sum(item["name"] == "person" for item in detections) if has_sidewalk else None
+        sum(
+            item["name"] == "person" and item.get("pedestrian_area", item.get("region") == "sidewalk")
+            for item in detections
+        )
+        if has_sidewalk else None
     )
     return counts
 
@@ -146,17 +157,18 @@ def inspect_frame(path, annotation, detector):
     dets = []
     for detection in detector(image):
         if detection["name"] == "person":
-            in_pedestrian_area = (
-                on_sidewalk(detection, sidewalk)
-                if explicit_sidewalk
-                else point_region(detection, mask) == 0
-            )
-            if not in_pedestrian_area:
-                continue
-            region = "sidewalk"
+            raw_region = REGION_NAMES[point_region(detection, mask)]
+            in_pedestrian_area = on_sidewalk(detection, sidewalk) if explicit_sidewalk else raw_region == "background"
+            region = "sidewalk" if in_pedestrian_area else raw_region
+            dets.append({
+                **detection,
+                "region": region,
+                "raw_region": raw_region,
+                "pedestrian_area": in_pedestrian_area,
+            })
         else:
             region = REGION_NAMES[point_region(detection, mask, vehicle=True)]
-        dets.append({**detection, "region": region})
+            dets.append({**detection, "region": region})
     return {"detections": dets, "counts": frame_counts(dets, has_sidewalk)}
 
 

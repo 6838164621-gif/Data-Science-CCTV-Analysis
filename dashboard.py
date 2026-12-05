@@ -4,6 +4,7 @@ This module reads the processed CCTV results and the external CSV exports alread
 present in the project. It deliberately does not fabricate missing observations
 or re-run the web collection jobs during a page refresh.
 """
+import json
 from math import cos, radians
 from pathlib import Path
 
@@ -14,7 +15,7 @@ import plotly.graph_objects as go
 import pydeck as pdk
 import requests
 import streamlit as st
-from PIL import Image
+from PIL import Image, ImageDraw
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import r2_score
 from sklearn.model_selection import train_test_split
@@ -26,6 +27,12 @@ RESULTS_PATH = APP / "traffic_density_all.csv"
 INFO_PATH = PROJECT_ROOT / "Data" / "cctv_info.csv"
 EXTERNAL_PATH = PROJECT_ROOT / "webscraped csvs"
 IMAGE_ROOT = PROJECT_ROOT / "cctv_cleaner" / "automatic_results" / "cleaned_dataset" / "images"
+LABEL_ROOT = PROJECT_ROOT / "Data" / "Labelme workflow" / "drafts"
+PREDICTION_ROOTS = (
+    PROJECT_ROOT / "segformer_no_sidewalk_training",
+    PROJECT_ROOT / "segformer_labelme_training",
+    PROJECT_ROOT / "segformer_test_results",
+)
 
 NAVY = "#102A43"
 TEAL = "#0F766E"
@@ -43,6 +50,14 @@ LEVEL_COLORS = {
     "High": [220, 92, 35, 235],
     "Highest": [199, 31, 34, 245],
 }
+ZONE_COLORS = {
+    "road": (55, 126, 184),
+    "highway": (224, 142, 36),
+    "sidewalk": (38, 166, 117),
+    "crosswalk": (190, 72, 150),
+    "background": (115, 115, 115),
+}
+ZONE_LABELS = ["road", "highway", "sidewalk", "crosswalk"]
 
 
 def read_csv(path):
@@ -112,12 +127,14 @@ def load_context(results_path, info_path, external_path):
         "road_car", "crosswalk_car", "highway_car",
         "road_motorcycle", "crosswalk_motorcycle", "highway_motorcycle",
         "sidewalk_pedestrian_count", "sidewalk_pedestrian_max",
+        "road_pedestrian_count", "crosswalk_pedestrian_count",
+        "highway_pedestrian_count", "background_pedestrian_count",
         "road_density_pct", "highway_density_pct", "sidewalk_pedestrian_density_pct",
     ]
     traffic = number_columns(traffic, count_columns)
     for column in count_columns:
         if column not in traffic:
-            traffic[column] = np.nan if "density" in column or "max" in column else 0.0
+            traffic[column] = np.nan if "density" in column or "max" in column or "pedestrian" in column else 0.0
     traffic["traffic_count"] = traffic["road_count"].fillna(0) + traffic["highway_count"].fillna(0)
     denominator = traffic["road_max"].fillna(0) + traffic["highway_max"].fillna(0)
     traffic["traffic_density_pct"] = (
@@ -192,6 +209,88 @@ def camera_summary(table):
 
 def sorted_camera_ids(values):
     return sorted(values, key=lambda value: int(value) if str(value).isdigit() else str(value))
+
+
+@st.cache_data(show_spinner=False)
+def load_labelme_annotation(camera_id):
+    """Load the saved manual polygons for one camera angle."""
+    path = LABEL_ROOT / f"{camera_id}.json"
+    if not path.is_file():
+        matches = sorted(LABEL_ROOT.rglob(f"{camera_id}.json"))
+        path = matches[0] if matches else path
+    if not path.is_file():
+        return {}, None
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig")), path
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return {}, path
+
+
+def manual_zone_overlay(image, annotation, selected_labels, opacity):
+    """Render the existing LabelMe polygons over a selected CCTV frame."""
+    if image is None or not annotation:
+        return image
+    image = image.convert("RGB")
+    source_width = float(annotation.get("imageWidth") or image.width)
+    source_height = float(annotation.get("imageHeight") or image.height)
+    scale_x, scale_y = image.width / source_width, image.height / source_height
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay, "RGBA")
+    for shape in annotation.get("shapes", []):
+        label = str(shape.get("label", "")).strip().lower()
+        points = shape.get("points") or []
+        if label not in selected_labels or len(points) < 3:
+            continue
+        scaled = [(int(x * scale_x), int(y * scale_y)) for x, y in points]
+        color = ZONE_COLORS.get(label, (90, 90, 90))
+        fill = (*color, int(max(0.05, min(float(opacity), 0.9)) * 255))
+        draw.polygon(scaled, fill=fill, outline=(*color, 255), width=3)
+        x_values, y_values = zip(*scaled)
+        draw.text((min(x_values) + 4, min(y_values) + 4), label, fill=(*color, 255))
+    return Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
+
+
+def existing_segformer_mask(camera_id):
+    """Find a saved SegFormer visualization; never run inference here."""
+    for root in PREDICTION_ROOTS:
+        if not root.is_dir():
+            continue
+        for pattern in (f"camera_{camera_id}_prediction_mask.png", f"{camera_id}_prediction_mask.png"):
+            matches = sorted(root.rglob(pattern))
+            if matches:
+                return matches[0]
+    return None
+
+
+def pedestrian_camera_summary(table):
+    if table.empty:
+        return pd.DataFrame()
+    table = table.copy()
+    for column in ["sidewalk_pedestrian_density_pct", "sidewalk_pedestrian_count"]:
+        if column not in table:
+            table[column] = np.nan
+    result = table.groupby(["camera_id", "location", "latitude", "longitude"], dropna=False).agg(
+        average_pedestrian_density=("sidewalk_pedestrian_density_pct", "mean"),
+        average_pedestrians=("sidewalk_pedestrian_count", "mean"),
+        frames=("sidewalk_pedestrian_count", "size"),
+    ).reset_index()
+    return result
+
+
+def hourly_pedestrians(table):
+    if table.empty:
+        return pd.DataFrame()
+    columns = ["sidewalk_pedestrian_density_pct", "sidewalk_pedestrian_count", "traffic_density_pct"]
+    table = table.copy()
+    for column in columns:
+        if column not in table:
+            table[column] = np.nan
+    return table.groupby(["date", "hour", "day_type"], as_index=False).agg(
+        pedestrian_density_pct=("sidewalk_pedestrian_density_pct", "mean"),
+        pedestrian_count=("sidewalk_pedestrian_count", "mean"),
+        traffic_density_pct=("traffic_density_pct", "mean"),
+        frames=("sidewalk_pedestrian_count", "size"),
+    )
 
 
 def apply_filters(table, date_range, hour_range, cameras):
@@ -500,7 +599,7 @@ def sidebar_controls(context):
         st.markdown("### BANGKOK TRAFFIC INTELLIGENCE")
         page = st.radio(
             "Navigate",
-            ["Project Overview", "Camera Explorer", "Traffic Patterns", "External Context", "External Factors", "Sources & Methodology"],
+            ["Project Overview", "Camera Explorer", "Traffic Patterns", "Pedestrian Analysis", "Segmentation & Zones", "External Context", "External Factors", "Sources & Methodology"],
             label_visibility="collapsed",
         )
         st.divider()
@@ -709,6 +808,200 @@ def render_traffic_patterns(context, filtered):
     vehicle["vehicle_group"] = vehicle["vehicle_group"].map({"average_cars": "Cars / large vehicles", "average_motorcycles": "Motorcycles"})
     fig = px.bar(vehicle.sort_values("average_volume", ascending=False).head(24), x="average_volume", y="camera_id", color="vehicle_group", orientation="h", barmode="group", labels={"average_volume": "Average detections per frame", "camera_id": "Camera", "vehicle_group": "Vehicle group"}, color_discrete_map={"Cars / large vehicles": TEAL, "Motorcycles": AMBER})
     st.plotly_chart(finish_chart(fig, 480), use_container_width=True, config={"displayModeBar": False})
+
+
+def render_segmentation_zones(context, full):
+    page_header(
+        "SEGMENTATION & ZONES",
+        "Inspect the saved camera regions",
+        "Compare manual LabelMe polygons with SegFormer masks that already exist on disk",
+    )
+    annotation_ids = sorted_camera_ids({path.stem for path in LABEL_ROOT.rglob("*.json") if path.stem.isdigit()}) if LABEL_ROOT.is_dir() else []
+    if not annotation_ids:
+        st.info(f"No camera JSON files were found in {LABEL_ROOT}.")
+        return
+    camera_id = st.selectbox("Camera angle", annotation_ids, format_func=lambda value: f"Camera {value}", key="segmentation_camera")
+    selected = full[full["camera_id"].eq(camera_id)].sort_values("local_time")
+    image_names = selected["image"].dropna().tolist() if not selected.empty else []
+    image_names = [name for name in image_names if (IMAGE_ROOT / name).is_file()]
+    if not image_names:
+        st.warning(f"No cleaned frame for camera {camera_id} was found under {IMAGE_ROOT}.")
+        return
+    image_name = st.selectbox("CCTV frame", image_names, format_func=lambda value: Path(value).name, key="segmentation_frame")
+    image_path = IMAGE_ROOT / image_name
+    try:
+        source = Image.open(image_path).convert("RGB")
+    except OSError as error:
+        st.error(f"Could not open the selected frame: {error}")
+        return
+    annotation, annotation_path = load_labelme_annotation(camera_id)
+    available_labels = sorted({str(shape.get("label", "")).lower() for shape in annotation.get("shapes", []) if shape.get("label")})
+    selected_labels = st.multiselect(
+        "Manual zone classes to display",
+        [label for label in ZONE_LABELS if label in available_labels] or ZONE_LABELS,
+        default=[label for label in ZONE_LABELS if label in available_labels],
+        key="segmentation_labels",
+    )
+    opacity = st.slider("Manual overlay opacity", 0.10, 0.80, 0.35, 0.05, key="segmentation_opacity")
+    manual = manual_zone_overlay(source, annotation, selected_labels, opacity)
+    prediction_path = existing_segformer_mask(camera_id)
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Manual LabelMe zones")
+        st.image(manual, caption=f"Manual polygons · {Path(image_name).name}", use_container_width=True)
+        if annotation_path:
+            st.caption(f"Source annotation: {annotation_path}")
+    with right:
+        st.subheader("Saved SegFormer mask")
+        if prediction_path:
+            st.image(Image.open(prediction_path), caption=f"Existing mask · {prediction_path.parent.name}", use_container_width=True)
+            st.caption("This is a saved training-output visualization. This page does not run SegFormer or create a new mask.")
+        else:
+            st.info("No saved SegFormer prediction mask was found for this camera angle.")
+            st.caption("Train or export a mask separately, then place its existing prediction-mask PNG in one of the project SegFormer output folders.")
+    shape_counts = pd.Series(available_labels).value_counts().rename_axis("label").reset_index(name="polygons") if available_labels else pd.DataFrame()
+    meta_left, meta_right = st.columns([1, 2])
+    with meta_left:
+        st.metric("Manual polygons", len(annotation.get("shapes", [])))
+    with meta_right:
+        if not shape_counts.empty:
+            st.dataframe(shape_counts, hide_index=True, use_container_width=True)
+    if camera_id == "915":
+        st.info("Camera 915 is a special case: its sidewalk label includes additional park/residential space, so interpret pedestrian-area totals in that camera with care.")
+    st.caption("Manual polygons are the regions used by the traffic batch. The SegFormer image is shown for review only and is not substituted into the current analysis.")
+
+
+def render_pedestrian_analysis(context, filtered, full):
+    page_header(
+        "PEDESTRIAN ANALYSIS",
+        "Where pedestrian activity appears",
+        "Review pedestrian density, time patterns and zone-specific evidence alongside vehicle density",
+    )
+    pedestrian = pedestrian_camera_summary(filtered)
+    if pedestrian.empty:
+        st.info("No pedestrian rows match the current filters.")
+        return
+    hourly = hourly_pedestrians(filtered)
+    available_region_columns = {
+        "Road": "road_pedestrian_count",
+        "Crosswalk": "crosswalk_pedestrian_count",
+        "Highway": "highway_pedestrian_count",
+        "Background": "background_pedestrian_count",
+    }
+    region_data_available = any(
+        column in filtered and filtered[column].notna().any()
+        for column in available_region_columns.values()
+    )
+    tabs = st.tabs(["Overview", "Time patterns", "Pedestrians vs vehicles", "Zone inspector"])
+    with tabs[0]:
+        cards = st.columns(4)
+        mean_density = pedestrian["average_pedestrian_density"].mean()
+        busiest = pedestrian.loc[pedestrian["average_pedestrian_density"].idxmax()]
+        cards[0].metric("Camera angles", f"{pedestrian.camera_id.nunique():,}")
+        cards[1].metric("Mean pedestrian density", f"{mean_density:.1f}%" if pd.notna(mean_density) else "Unavailable")
+        cards[2].metric("Busiest camera", f"{busiest.camera_id}", f"{busiest.average_pedestrian_density:.1f}% normalized density" if pd.notna(busiest.average_pedestrian_density) else None)
+        cards[3].metric("Frames in selection", f"{len(filtered):,}")
+        left, right = st.columns([1.3, 1])
+        with left:
+            st.subheader("Pedestrian density by camera")
+            render_camera_map(pedestrian, "average_pedestrian_density", "Average pedestrian density (%)")
+        with right:
+            st.subheader("Highest pedestrian-density cameras")
+            ranking = pedestrian.sort_values("average_pedestrian_density", ascending=False).head(12).copy()
+            ranking["camera_label"] = ranking["camera_id"] + " · " + ranking["location"].astype(str).str.slice(0, 28)
+            fig = px.bar(
+                ranking.sort_values("average_pedestrian_density"),
+                x="average_pedestrian_density", y="camera_label", orientation="h",
+                labels={"average_pedestrian_density": "Mean pedestrian density (%)", "camera_label": ""},
+                color_discrete_sequence=[TEAL],
+            )
+            st.plotly_chart(finish_chart(fig, 390), use_container_width=True, config={"displayModeBar": False})
+        if not hourly.empty and hourly["pedestrian_density_pct"].notna().any():
+            trend = hourly.dropna(subset=["pedestrian_density_pct"])
+            fig = px.bar(
+                trend, x="hour", y="pedestrian_density_pct", color="day_type", barmode="group",
+                category_orders={"hour": list(range(24)), "day_type": ["Weekday", "Weekend"]},
+                labels={"pedestrian_density_pct": "Mean pedestrian density (%)", "hour": "Hour of day", "day_type": "Day type"},
+                color_discrete_map={"Weekday": NAVY, "Weekend": AMBER},
+            )
+            st.plotly_chart(finish_chart(fig, 300), use_container_width=True, config={"displayModeBar": False})
+        st.caption("For cameras without an explicit sidewalk polygon, the batch workflow uses labeled background as the pedestrian-area fallback. This is a region-of-interest measure, not a complete population estimate.")
+    with tabs[1]:
+        st.subheader("Pedestrian time patterns")
+        if hourly.empty or not hourly["pedestrian_density_pct"].notna().any():
+            st.info("Pedestrian density values are not available for the selected rows.")
+        else:
+            trend = hourly.dropna(subset=["pedestrian_density_pct"])
+            fig = px.bar(
+                trend, x="hour", y="pedestrian_density_pct", color="day_type", barmode="group",
+                category_orders={"hour": list(range(24)), "day_type": ["Weekday", "Weekend"]},
+                labels={"pedestrian_density_pct": "Mean normalized pedestrian density (%)", "hour": "Hour of day", "day_type": "Day type"},
+                color_discrete_map={"Weekday": NAVY, "Weekend": AMBER},
+            )
+            st.plotly_chart(finish_chart(fig, 360), use_container_width=True, config={"displayModeBar": False})
+            weekly = filtered.groupby(["weekday", "hour"], as_index=False)["sidewalk_pedestrian_density_pct"].mean().dropna()
+            order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+            if not weekly.empty:
+                fig = px.density_heatmap(
+                    weekly, x="hour", y="weekday", z="sidewalk_pedestrian_density_pct",
+                    category_orders={"weekday": order},
+                    color_continuous_scale=[[0, "#D9F3F0"], [.5, "#5EA7A0"], [1, RED]],
+                    labels={"sidewalk_pedestrian_density_pct": "Pedestrian density (%)", "hour": "Hour", "weekday": "Day"},
+                )
+                st.plotly_chart(finish_chart(fig, 350), use_container_width=True, config={"displayModeBar": False})
+            peak = trend.loc[trend.groupby("day_type")["pedestrian_density_pct"].idxmax()].copy()
+            peak["hour"] = peak["hour"].map(lambda value: f"{int(value):02d}:00")
+            st.dataframe(peak.rename(columns={"day_type": "Day type", "hour": "Peak hour", "pedestrian_density_pct": "Mean density (%)"})[["Day type", "Peak hour", "Mean density (%)"]], hide_index=True, use_container_width=True)
+    with tabs[2]:
+        st.subheader("Pedestrian activity compared with vehicles")
+        comparison = hourly.dropna(subset=["pedestrian_density_pct", "traffic_density_pct"]).copy()
+        if comparison.empty:
+            st.info("There are not enough overlapping pedestrian and vehicle density rows for comparison.")
+        else:
+            correlation = comparison["pedestrian_density_pct"].corr(comparison["traffic_density_pct"])
+            a, b = st.columns(2)
+            a.metric("Matched time periods", f"{len(comparison):,}")
+            b.metric("Correlation", f"{correlation:.2f}" if pd.notna(correlation) else "Unavailable")
+            fig = px.scatter(
+                comparison, x="traffic_density_pct", y="pedestrian_density_pct", color="day_type",
+                hover_data=["date", "hour"], labels={"traffic_density_pct": "Vehicle density (%)", "pedestrian_density_pct": "Pedestrian density (%)", "day_type": "Day type"},
+                color_discrete_map={"Weekday": NAVY, "Weekend": AMBER},
+            )
+            st.plotly_chart(finish_chart(fig, 380), use_container_width=True, config={"displayModeBar": False})
+            st.caption("A correlation here describes co-movement in this sampled dataset; it does not show that vehicles caused pedestrian activity or the reverse.")
+        if region_data_available:
+            st.subheader("Pedestrians by labeled region")
+            region_rows = []
+            for label, column in available_region_columns.items():
+                region_rows.append({"region": label, "average_people_per_frame": pd.to_numeric(filtered[column], errors="coerce").mean()})
+            region_table = pd.DataFrame(region_rows).dropna(subset=["average_people_per_frame"])
+            fig = px.bar(region_table, x="region", y="average_people_per_frame", color="region", labels={"region": "LabelMe region", "average_people_per_frame": "Average people per frame"}, color_discrete_sequence=[TEAL, AMBER, BLUE, GREEN])
+            st.plotly_chart(finish_chart(fig, 320), use_container_width=True, config={"displayModeBar": False})
+        else:
+            st.info("Region-specific pedestrian counts are not present in the current CSV. Update the pipeline and rerun run_all.py to populate road, crosswalk, highway and background pedestrian fields.")
+    with tabs[3]:
+        st.subheader("Inspect one camera zone and frame")
+        camera_ids = sorted_camera_ids(filtered["camera_id"].unique())
+        camera_id = st.selectbox("Camera angle", camera_ids, format_func=lambda value: f"Camera {value}", key="pedestrian_inspector_camera")
+        selected = filtered[filtered["camera_id"].eq(camera_id)].sort_values("local_time")
+        frame_names = [name for name in selected["image"].dropna().tolist() if (IMAGE_ROOT / name).is_file()]
+        if not frame_names:
+            st.info("No source frame is available for this camera in the cleaned image folder.")
+        else:
+            frame_name = st.selectbox("Frame", frame_names, format_func=lambda value: Path(value).name, key="pedestrian_inspector_frame")
+            source = Image.open(IMAGE_ROOT / frame_name).convert("RGB")
+            annotation, annotation_path = load_labelme_annotation(camera_id)
+            overlay = manual_zone_overlay(source, annotation, ZONE_LABELS, .30)
+            left, right = st.columns(2)
+            with left:
+                st.image(source, caption=Path(frame_name).name, use_container_width=True)
+            with right:
+                st.image(overlay, caption="Saved manual regions", use_container_width=True)
+            row = selected[selected["image"].eq(frame_name)].iloc[0]
+            if region_data_available:
+                region_counts = {label: row.get(column) for label, column in available_region_columns.items()}
+                st.dataframe(pd.DataFrame([region_counts]).T.rename(columns={0: "People detected"}), use_container_width=True)
+            st.caption(f"Annotation: {annotation_path if annotation_path else 'not found'}. Region-specific fields appear after the updated batch has been rerun.")
 
 
 def _format_value(value):
@@ -966,6 +1259,10 @@ def render_app():
         render_camera_explorer(context, filtered, traffic)
     elif page == "Traffic Patterns":
         render_traffic_patterns(context, filtered)
+    elif page == "Pedestrian Analysis":
+        render_pedestrian_analysis(context, filtered, traffic)
+    elif page == "Segmentation & Zones":
+        render_segmentation_zones(context, traffic)
     elif page == "External Context":
         render_external_context(context, filtered)
     elif page == "External Factors":
