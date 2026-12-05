@@ -48,7 +48,9 @@ After the batch CSV exists, start the redesigned insights website with:
 python -m streamlit run app.py
 ```
 
-The dashboard is organized into six pages: Project Overview, Camera Explorer, Traffic Patterns, External Context, External Factors, and Sources & Methodology. It reads the saved files in `webscraped csvs` instead of re-running the collection jobs on every refresh. External pages include weather, modeled PM2.5, nearby facilities, OSM road context, BMA flood-risk records, TRAMS incidents, calendars, schools and recorded events where the local exports contain usable rows. The PM2.5 regression is displayed with its sample size, correlation and holdout R², but is explicitly labeled exploratory and non-causal.
+The dashboard is organized into eight pages: Project Overview, Camera Explorer, Traffic Patterns, Pedestrian Analysis, Segmentation & Zones, External Context, External Factors, and Sources & Methodology. It reads the saved files in `webscraped csvs` instead of re-running the collection jobs on every refresh. External pages include weather, modeled PM2.5, nearby facilities, OSM road context, BMA flood-risk records, TRAMS incidents, calendars, schools and recorded events where the local exports contain usable rows. The PM2.5 regression is displayed with its sample size, correlation and holdout R², but is explicitly labeled exploratory and non-causal.
+
+The **Segmentation & Zones** page displays the existing manual LabelMe polygons beside any saved SegFormer prediction-mask PNG already present in `segformer_no_sidewalk_training`, `segformer_labelme_training` or `segformer_test_results`. Opening this page does not run SegFormer or generate new masks. The **Pedestrian Analysis** page summarizes the saved pedestrian-area density, compares pedestrians with vehicles, and provides a frame-level zone inspector.
 
 The current source inventory contains 8 available source groups and one unavailable catalog row. The dashboard reports this actual inventory rather than claiming a provider count that is not supported by the files. Missing or empty external exports produce an explanatory empty state instead of fabricated values.
 
@@ -71,6 +73,8 @@ The detector reuses YOLO26m person detections to count pedestrians whose feet fa
 For each camera, the app scans all cleaned frames and stores separate maxima for road + crosswalk vehicles, highway vehicles, and sidewalk pedestrians. Cars, buses, and trucks contribute 1.0 to vehicle density; motorcycles contribute 0.5. Each density is 100 times the matching weighted per-image count divided by that maximum, or 0% if the maximum is zero. The CSV includes the denominators and the vehicle breakdown by region. Dashboard filters act on rows after density is calculated. A damaged frame prevents its camera from publishing results until the scan can complete.
 
 The local database stores per-frame counts, detections, and camera maxima. **Refresh inventory** checks for added, changed, or removed files. **Process this camera angle** refreshes automatically. The app reuses compatible checkpoints from this version and recomputes maxima for the selected angle from its current inventory. Runs made before sidewalk tracking need to be processed again because the old checkpoints lack pedestrian detections.
+
+The batch workflow now also stores `road_pedestrian_count`, `crosswalk_pedestrian_count`, `highway_pedestrian_count`, and `background_pedestrian_count` for each frame. These fields are not added to an old CSV automatically. After updating the code, rerun `python run_all.py --weights .\yolo26m.pt --device cuda:0` (or `--device cpu`) to refresh the compatible checkpointed results and publish the new columns. The dashboard will show an explanatory message until those columns exist.
 
 ## Validate a small sample
 

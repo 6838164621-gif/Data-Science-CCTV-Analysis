@@ -76,14 +76,20 @@ def scan_frame(image, annotation, detector):
     detections = []
     for detection in detector(image):
         if detection["name"] == "person":
-            if not has_sidewalk or not on_sidewalk(detection, sidewalk):
-                continue
-            region = "sidewalk"
+            raw_region = REGION_NAMES[__import__("regions").point_region(detection, mask)]
+            in_pedestrian_area = on_sidewalk(detection, sidewalk) if has_sidewalk else raw_region == "background"
+            region = "sidewalk" if in_pedestrian_area else raw_region
+            detections.append({
+                **detection,
+                "region": region,
+                "raw_region": raw_region,
+                "pedestrian_area": in_pedestrian_area,
+            })
         else:
             region = REGION_NAMES[__import__("regions").point_region(detection, mask, vehicle=True)]
-        detections.append({**detection, "region": region})
+            detections.append({**detection, "region": region})
     from dataset import frame_counts
-    return {"detections": detections, "counts": frame_counts(detections, has_sidewalk)}
+    return {"detections": detections, "counts": frame_counts(detections, True)}
 
 
 def main():
@@ -120,6 +126,7 @@ def main():
     settings = {
         "pipeline": "sahi",
         "region_assignment": "hybrid_box_overlap_v1",
+        "pedestrian_region_counts": "v1",
         "motorcycle_weight": 0.5,
         "background_sidewalk_fallback": True,
         "slice_size": args.slice_size,
