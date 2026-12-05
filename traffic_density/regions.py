@@ -52,16 +52,40 @@ def load_labelme_regions(json_path, signature, image_size, sidewalk=False):
     return np.array(mask.resize(image_size, Image.Resampling.NEAREST))
 
 
-def point_region(detection, region_mask):
+def point_region(detection, region_mask, vehicle=False):
+    """Assign a region using full-box and lower-box overlap.
+
+    The lower part gets more weight because it is closer to where a vehicle or
+    person's feet meet the ground. The vehicle flag is reserved for future
+    vehicle-specific priorities while keeping crosswalk as its own reportable
+    region.
+    """
     x1, y1, x2, y2 = detection.get("region_box", detection["box"])
-    x = max(0, min(region_mask.shape[1] - 1, int((x1 + x2) / 2)))
-    y = max(0, min(region_mask.shape[0] - 1, int(y2)))
-    # LabelMe polygons may stop just above the bottom screen edge. Look upward
-    # in a narrow vertical band before falling back to the sampled mask value.
-    if y >= int(region_mask.shape[0] * (1 - BOTTOM_UNKNOWN_RATIO)):
+    height, width = region_mask.shape
+    x1, x2 = max(0, int(x1)), min(width, int(x2))
+    y1, y2 = max(0, int(y1)), min(height, int(y2))
+    if x2 <= x1 or y2 <= y1:
+        return 0
+
+    box = region_mask[y1:y2, x1:x2]
+    lower = region_mask[y1 + int((y2 - y1) * 0.60):y2, x1:x2]
+    scores = {
+        region: 0.35 * float(np.mean(box == region)) +
+                0.65 * float(np.mean(lower == region))
+        for region in (0, 1, 2, 3)
+    }
+    best = max(scores, key=scores.get)
+    if scores[best] >= 0.25:
+        return int(best)
+
+    # Fallback for a very small or edge-touching box: look upward in a narrow
+    # band because LabelMe polygons may stop just above the screen border.
+    x = max(0, min(width - 1, int((x1 + x2) / 2)))
+    y = max(0, min(height - 1, int(y2)))
+    if y >= int(height * (1 - BOTTOM_UNKNOWN_RATIO)):
         band_width = max(1, int(region_mask.shape[1] * 0.02))
-        y_start = max(0, y - int(region_mask.shape[0] * 0.20))
-        nearby = region_mask[y_start:y + 1, max(0, x - band_width):min(region_mask.shape[1], x + band_width + 1)]
+        y_start = max(0, y - int(height * 0.20))
+        nearby = region_mask[y_start:y + 1, max(0, x - band_width):min(width, x + band_width + 1)]
         labeled = nearby[nearby > 0]
         if labeled.size:
             values, counts = np.unique(labeled, return_counts=True)

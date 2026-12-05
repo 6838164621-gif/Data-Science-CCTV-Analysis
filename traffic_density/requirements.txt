@@ -7,3 +7,9 @@ opencv-python>=4.8,<6
 torch
 torchvision
 ultralytics>=8.4,<9
+sahi>=0.14,<0.15
+shapely>=2,<3
+requests>=2.31,<3
+scikit-learn>=1.4,<2
+pydeck>=0.8,<1
+plotly>=5.20,<7
