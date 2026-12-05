@@ -22,7 +22,7 @@ from sklearn.model_selection import train_test_split
 
 
 APP = Path(__file__).resolve().parent
-PROJECT_ROOT = APP.parent
+PROJECT_ROOT = APP if (APP / "Data").is_dir() else APP.parent
 RESULTS_PATH = APP / "traffic_density_all.csv"
 INFO_PATH = PROJECT_ROOT / "Data" / "cctv_info.csv"
 EXTERNAL_PATH = PROJECT_ROOT / "webscraped csvs"
