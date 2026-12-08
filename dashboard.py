@@ -605,6 +605,8 @@ def inject_style():
         .intel-kicker {{ color: {BLUE}; font-size: .72rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; margin-bottom: .25rem; }}
         .intel-subtitle {{ color: {MUTED}; font-size: 1rem; margin-top: -12px; margin-bottom: 1.1rem; }}
         .insight-box {{ background: {TEAL_LIGHT}; border-left: 4px solid {TEAL}; padding: 14px 18px; border-radius: 10px; margin: 12px 0 18px; color: {INK}; }}
+        .chart-summary {{ background: #EEF3FF; border: 1px solid #C9D8FF; border-left: 5px solid {BLUE}; padding: 12px 16px; border-radius: 10px; margin: 10px 0 20px; color: {INK}; font-size: .94rem; line-height: 1.45; }}
+        .chart-summary b {{ color: {NAVY}; }}
         .source-note {{ color: {MUTED}; font-size: .82rem; }}
         .sidebar-brand {{ color: {NAVY}; font-size: 1rem; font-weight: 800; letter-spacing: .02em; line-height: 1.2; margin: .15rem 0 .55rem; }}
         .sidebar-section {{ color: {MUTED}; font-size: .68rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; margin: .72rem 0 .12rem; }}
@@ -701,9 +703,11 @@ def render_overall_traffic_pattern(filtered):
     lowest = daily.loc[daily["density"].idxmin()]
     highest_date = pd.Timestamp(highest["date"])
     lowest_date = pd.Timestamp(lowest["date"])
-    st.caption(
-        f"The selected period is highest on {highest_date:%b} {highest_date.day} at {highest.density:.1f}% and lowest on "
-        f"{lowest_date:%b} {lowest_date.day} at {lowest.density:.1f}%. Weekend bars are amber and weekday bars are blue."
+    st.markdown(
+        f"<div class='chart-summary'><b>Summary:</b> The selected period is highest on {highest_date:%b} {highest_date.day} "
+        f"at <b>{highest.density:.1f}%</b> and lowest on {lowest_date:%b} {lowest_date.day} at "
+        f"<b>{lowest.density:.1f}%</b>. Weekend bars are amber and weekday bars are blue.</div>",
+        unsafe_allow_html=True,
     )
 
 
@@ -857,14 +861,21 @@ def render_traffic_patterns(context, filtered):
         cameras=("camera_id", "nunique"),
     )
     order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    hour_order = list(range(6, 22))
+    complete_hours = pd.MultiIndex.from_product([order, hour_order], names=["weekday", "hour"])
+    weekly = weekly.set_index(["weekday", "hour"]).reindex(complete_hours).reset_index()
+    weekly["hour_label"] = weekly["hour"].map(lambda value: f"{int(value):02d}:00")
+    weekly["frames"] = weekly["frames"].fillna(0).astype(int)
+    weekly["cameras"] = weekly["cameras"].fillna(0).astype(int)
     fig = px.density_heatmap(
-        weekly, x="hour", y="weekday", z="traffic_density_pct",
-        category_orders={"weekday": order},
+        weekly, x="hour_label", y="weekday", z="traffic_density_pct",
+        category_orders={"weekday": order, "hour_label": [f"{hour:02d}:00" for hour in hour_order]},
         color_continuous_scale=[[0, "#D9F3F0"], [.5, "#5EA7A0"], [1, RED]],
-        labels={"traffic_density_pct": "Density (%)", "hour": "Hour", "weekday": "Day"},
+        labels={"traffic_density_pct": "Density (%)", "hour_label": "Hour", "weekday": "Day"},
         hover_data={"frames": ":,", "cameras": ":,", "traffic_density_pct": ":.1f"},
     )
     fig.update_layout(width=620)
+    fig.update_xaxes(tickangle=-45)
     heatmap_column = st.columns([.65, 1.7, .65])[1]
     with heatmap_column:
         st.plotly_chart(finish_chart(fig, 600), use_container_width=True, config={"displayModeBar": False})
@@ -912,10 +923,12 @@ def render_traffic_patterns(context, filtered):
     with highlight_right:
         st.metric("Lowest average density", f"Camera {lowest_vehicle.camera_id}", f"{lowest_vehicle.average_density:.1f}%", delta_color="off")
         st.caption(str(lowest_vehicle.location))
-    st.caption(
-        f"Among the {len(visible)} displayed camera angles, camera {highest_vehicle.camera_id} has the highest average density "
-        f"at {highest_vehicle.average_density:.1f}%, while camera {lowest_vehicle.camera_id} has the lowest at "
-        f"{lowest_vehicle.average_density:.1f}%. Averages use the selected date and capture-hour filters."
+    st.markdown(
+        f"<div class='chart-summary'><b>Summary:</b> Among the {len(visible)} displayed camera angles, camera "
+        f"<b>{highest_vehicle.camera_id}</b> has the highest average density at <b>{highest_vehicle.average_density:.1f}%</b>, "
+        f"while camera <b>{lowest_vehicle.camera_id}</b> has the lowest at <b>{lowest_vehicle.average_density:.1f}%</b>. "
+        "Averages use the selected date and capture-hour filters.</div>",
+        unsafe_allow_html=True,
     )
 
     st.subheader("Motorcycle-to-car ratio by camera angle")
@@ -947,10 +960,13 @@ def render_traffic_patterns(context, filtered):
     st.plotly_chart(ratio_fig, use_container_width=True, config={"displayModeBar": False})
     ratio_high = ratio_ranked.loc[ratio_ranked["motorcycle_car_ratio"].idxmax()]
     ratio_low = ratio_ranked.loc[ratio_ranked["motorcycle_car_ratio"].idxmin()]
-    st.caption(
-        f"Among the {len(ratio_ranked)} displayed camera angles, camera {ratio_high.camera_id} has the highest motorcycle-to-car ratio "
-        f"at {ratio_high.motorcycle_car_ratio:.2f}:1, while camera {ratio_low.camera_id} has the lowest at "
-        f"{ratio_low.motorcycle_car_ratio:.2f}:1. The ratio uses the selected rows and is sorted {ratio_sort_direction.lower()}."
+    st.markdown(
+        f"<div class='chart-summary'><b>Summary:</b> Among the {len(ratio_ranked)} displayed camera angles, camera "
+        f"<b>{ratio_high.camera_id}</b> has the highest motorcycle-to-car ratio at "
+        f"<b>{ratio_high.motorcycle_car_ratio:.2f}:1</b>, while camera <b>{ratio_low.camera_id}</b> has the lowest at "
+        f"<b>{ratio_low.motorcycle_car_ratio:.2f}:1</b>. The ratio uses the selected rows and is sorted "
+        f"{ratio_sort_direction.lower()}.</div>",
+        unsafe_allow_html=True,
     )
 
 
