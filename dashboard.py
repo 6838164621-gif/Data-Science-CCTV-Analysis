@@ -1241,7 +1241,7 @@ def _format_value(value):
 
 
 def render_external_context(context, filtered):
-    page_header("EXTERNAL FACTORS & TRAFFIC PATTERNS", "Add context to the CCTV signal", "Explore weather, air quality, geography, risk, incidents and recorded events without treating them as automatic explanations")
+    page_header("EXTERNAL DATA & CONTEXT", "External Factors & Traffic Patterns", "Explore weather, air quality, geography, risk, incidents and recorded events without treating them as automatic explanations")
     files = context["files"]
     sources = context["sources"]
     available = int(sources["status"].eq("available").sum()) if not sources.empty and "status" in sources else 0
