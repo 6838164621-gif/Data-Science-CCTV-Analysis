@@ -1,4 +1,7 @@
-"""Streamlit dashboard for calculating and inspecting cleaned CCTV traffic density."""
+"""Streamlit entrypoint for the Bangkok CCTV traffic-density and insights dashboard.
+
+The hosted entrypoint delegates the read-only results view to ``dashboard.py``.
+"""
 import csv
 from math import cos, radians
 import os
