@@ -671,20 +671,18 @@ def page_header(kicker, title, subtitle):
 def render_overview(context, filtered, full):
     page_header("PROJECT OVERVIEW", "Bangkok Traffic Intelligence", "Understanding urban mobility through computer vision and contextual data")
     summary = camera_summary(filtered)
-    all_summary = camera_summary(full)
     sources = context["sources"]
     available_sources = int(sources["status"].eq("available").sum()) if not sources.empty and "status" in sources else 0
-    total_manifest = len(context["files"].get("image_manifest", pd.DataFrame()))
-    highest = all_summary.loc[all_summary["average_density"].idxmax()] if not all_summary.empty else None
-    lowest = all_summary.loc[all_summary["average_density"].idxmin()] if not all_summary.empty else None
-    ratio = all_summary.dropna(subset=["motorcycle_car_ratio"])
+    highest = summary.loc[summary["average_density"].idxmax()] if not summary.empty else None
+    lowest = summary.loc[summary["average_density"].idxmin()] if not summary.empty else None
+    ratio = summary.dropna(subset=["motorcycle_car_ratio"])
     ratio_high = ratio.loc[ratio["motorcycle_car_ratio"].idxmax()] if not ratio.empty else None
-    period_start = pd.Timestamp(full.date.min())
-    period_end = pd.Timestamp(full.date.max())
+    period_start = pd.Timestamp(filtered.date.min())
+    period_end = pd.Timestamp(filtered.date.max())
     period_label = f"{period_start:%d %b} – {period_end:%d %b %Y}"
     cards = st.columns(4)
-    cards[0].metric("CCTV camera angles", f"{full.camera_id.nunique():,}")
-    cards[1].metric("Analyzed CCTV frames", f"{len(full):,}", f"{total_manifest:,} indexed" if total_manifest else None)
+    cards[0].metric("CCTV camera angles", f"{filtered.camera_id.nunique():,}", f"of {full.camera_id.nunique():,} total", delta_color="off")
+    cards[1].metric("Analyzed CCTV frames", f"{len(filtered):,}", f"of {len(full):,} total", delta_color="off")
     cards[2].metric("Study period", period_label)
     cards[3].metric("Context sources", f"{available_sources} / {len(sources)}", "available sources")
     if highest is not None:
@@ -697,10 +695,10 @@ def render_overview(context, filtered, full):
     left, right = st.columns([1.35, 1])
     with left:
         st.subheader("Where camera-measured density is concentrated")
-        render_camera_map(all_summary, "average_density", "Average CCTV vehicle density (%)")
+        render_camera_map(summary, "average_density", "Average CCTV vehicle density (%)")
     with right:
         st.subheader("Highest-density camera angles")
-        ranking = all_summary.sort_values("average_density", ascending=False).head(10).copy()
+        ranking = summary.sort_values("average_density", ascending=False).head(10).copy()
         ranking["camera_label"] = ranking["camera_id"] + " · " + ranking["location"].str.slice(0, 28)
         fig = px.bar(ranking.sort_values("average_density"), x="average_density", y="camera_label", orientation="h", color="average_density", color_continuous_scale=[[0, "#8BB9B2"], [1, RED]], labels={"average_density": "Mean density (%)", "camera_label": ""})
         st.plotly_chart(finish_chart(fig, 390), use_container_width=True, config={"displayModeBar": False})
@@ -837,13 +835,18 @@ def render_traffic_patterns(context, filtered):
         st.dataframe(peak_rows.rename(columns={"day_type": "Day type", "hour": "Peak hour", "traffic_density_pct": "Mean density (%)"}), hide_index=True, use_container_width=True)
         st.caption("Peak periods describe the highest mean density in this selected sample, not measured queue length or travel delay.")
     st.subheader("Weekly density heatmap")
-    weekly = filtered.groupby(["weekday", "hour"], as_index=False)["traffic_density_pct"].mean()
+    weekly = filtered.groupby(["weekday", "hour"], as_index=False).agg(
+        traffic_density_pct=("traffic_density_pct", "mean"),
+        frames=("traffic_density_pct", "size"),
+        cameras=("camera_id", "nunique"),
+    )
     order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     fig = px.density_heatmap(
         weekly, x="hour", y="weekday", z="traffic_density_pct",
         category_orders={"weekday": order},
         color_continuous_scale=[[0, "#D9F3F0"], [.5, "#5EA7A0"], [1, RED]],
         labels={"traffic_density_pct": "Density (%)", "hour": "Hour", "weekday": "Day"},
+        hover_data={"frames": ":,", "cameras": ":,", "traffic_density_pct": ":.1f"},
     )
     fig.update_layout(width=620)
     heatmap_column = st.columns([.65, 1.7, .65])[1]
@@ -894,6 +897,31 @@ def render_traffic_patterns(context, filtered):
         st.metric("Lowest average density", f"Camera {lowest_vehicle.camera_id}", f"{lowest_vehicle.average_density:.1f}%", delta_color="off")
         st.caption(str(lowest_vehicle.location))
     st.caption(f"Average density is recalculated from the selected date and capture-hour filters. The chart is sorted {sort_direction.lower()} across all {len(visible)} camera angles.")
+
+    st.subheader("Motorcycle-to-car ratio by camera angle")
+    ratio_sort_direction = st.selectbox("Sort motorcycle : car ratio", ["Descending", "Ascending"], key="motorcycle_ratio_sort")
+    ratio_ranked = summary.dropna(subset=["motorcycle_car_ratio"]).copy()
+    ratio_ranked = ratio_ranked.sort_values("motorcycle_car_ratio", ascending=ratio_sort_direction == "Ascending")
+    ratio_order = ratio_ranked["camera_id"].astype(str).tolist()
+    ratio_fig = px.bar(
+        ratio_ranked, x="motorcycle_car_ratio", y="camera_id", color="motorcycle_car_ratio",
+        orientation="h", category_orders={"camera_id": ratio_order},
+        labels={"motorcycle_car_ratio": "Motorcycles per car", "camera_id": "Camera angle"},
+        color_continuous_scale=[[0, "#8BB9B2"], [1, RED]],
+        hover_data={
+            "location": True, "motorcycle_car_ratio": ":.2f",
+            "average_density": ":.1f", "average_cars": ":.2f", "average_motorcycles": ":.2f",
+        },
+    )
+    ratio_fig.update_yaxes(categoryorder="array", categoryarray=ratio_order, autorange="reversed")
+    ratio_fig.update_traces(marker_line_color="white", marker_line_width=1.0, opacity=.92, width=.58)
+    ratio_fig = finish_chart(ratio_fig, max(560, len(ratio_ranked) * 17))
+    ratio_fig.update_layout(
+        margin=dict(l=88, r=24, t=58, b=44), bargap=.28,
+        coloraxis_colorbar=dict(title="Motorcycles : cars"),
+    )
+    st.plotly_chart(ratio_fig, use_container_width=True, config={"displayModeBar": False})
+    st.caption(f"This ratio is calculated from the selected rows, so changing the study period, capture hours or camera IDs recalculates it. Sorted {ratio_sort_direction.lower()}.")
 
 
 def render_segmentation_zones(context, full):
