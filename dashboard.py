@@ -804,8 +804,16 @@ def render_camera_explorer(context, filtered, full):
     st.subheader("Camera time series")
     hourly = hourly_density.copy()
     hourly["hour_label"] = hourly["date"].astype(str) + " " + hourly["hour"].astype(str).str.zfill(2) + ":00"
-    fig = px.line(hourly, x="hour_label", y="traffic_density_pct", markers=True, labels={"hour_label": "Local hour", "traffic_density_pct": "Normalized density (%)"})
-    st.plotly_chart(finish_chart(fig, 300), use_container_width=True, config={"displayModeBar": False})
+    fig = px.bar(
+        hourly, x="hour_label", y="traffic_density_pct",
+        labels={"hour_label": "Local hour", "traffic_density_pct": "Normalized density (%)"},
+        hover_data={"traffic_density_pct": ":.1f"},
+    )
+    fig.update_traces(marker_color=TEAL, marker_line_color="white", marker_line_width=0.8, opacity=.9)
+    fig = finish_chart(fig, 330)
+    fig.update_layout(bargap=.16)
+    fig.update_xaxes(tickangle=-45)
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
     ext = context["files"].get("camera_external_features", pd.DataFrame())
     ext_row = ext[ext["camera_id"].eq(camera_id)] if not ext.empty and "camera_id" in ext else pd.DataFrame()
     if not ext_row.empty:
@@ -874,9 +882,9 @@ def render_traffic_patterns(context, filtered):
         labels={"traffic_density_pct": "Density (%)", "hour_label": "Hour", "weekday": "Day"},
         hover_data={"frames": ":,", "cameras": ":,", "traffic_density_pct": ":.1f"},
     )
-    fig.update_layout(width=620)
+    fig.update_layout(width=1040)
     fig.update_xaxes(tickangle=-45)
-    heatmap_column = st.columns([.65, 1.7, .65])[1]
+    heatmap_column = st.columns([.2, 4.4, .2])[1]
     with heatmap_column:
         st.plotly_chart(finish_chart(fig, 600), use_container_width=True, config={"displayModeBar": False})
     st.subheader("Camera behavior clusters")
@@ -1188,8 +1196,16 @@ def render_external_context(context, filtered):
         metric = st.selectbox("Weather variable", ["temperature_c", "rain_mm", "humidity_percent", "cloud_cover_percent", "wind_speed_kmh"], format_func=lambda value: {"temperature_c": "Temperature (°C)", "rain_mm": "Rainfall (mm)", "humidity_percent": "Relative humidity (%)", "cloud_cover_percent": "Cloud cover (%)", "wind_speed_kmh": "Wind speed (km/h)"}[value])
         trend = weather.groupby(["date", "hour"], as_index=False)[metric].mean()
         trend["time"] = pd.to_datetime(trend["date"].astype(str) + " " + trend["hour"].astype(str) + ":00")
-        fig = px.line(trend, x="time", y=metric, markers=True, labels={metric: metric.replace("_", " ").title(), "time": "Local time"})
-        st.plotly_chart(finish_chart(fig, 340), use_container_width=True, config={"displayModeBar": False})
+        fig = px.bar(
+            trend, x="time", y=metric,
+            labels={metric: metric.replace("_", " ").title(), "time": "Local time"},
+            hover_data={metric: ":.2f"},
+        )
+        fig.update_traces(marker_color=TEAL, marker_line_color="white", marker_line_width=0.8, opacity=.9)
+        fig = finish_chart(fig, 340)
+        fig.update_layout(bargap=.16)
+        fig.update_xaxes(tickangle=-45)
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
         comparison = weather.assign(rain_group=np.where(weather["rain_mm"] > 0, "Rain present", "No rain")).groupby("rain_group", as_index=False).agg(mean_density=("traffic_density_pct", "mean"), frames=("traffic_density_pct", "size"))
         st.subheader("Density by rainfall condition")
         fig = px.bar(
