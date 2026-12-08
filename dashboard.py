@@ -1084,14 +1084,20 @@ def render_pedestrian_analysis(context, filtered, full):
         with right:
             st.subheader("Highest pedestrian-density cameras")
             ranking = pedestrian.sort_values("average_pedestrian_density", ascending=False).head(12).copy()
-            ranking["camera_label"] = ranking["camera_id"] + " · " + ranking["location"].astype(str).str.slice(0, 28)
+            camera_order = ranking["camera_id"].astype(str).tolist()
             fig = px.bar(
                 ranking.sort_values("average_pedestrian_density"),
-                x="average_pedestrian_density", y="camera_label", orientation="h",
-                labels={"average_pedestrian_density": "Mean pedestrian density (%)", "camera_label": ""},
+                x="average_pedestrian_density", y="camera_id", orientation="h",
+                category_orders={"camera_id": camera_order},
+                labels={"average_pedestrian_density": "Mean pedestrian density (%)", "camera_id": "Camera angle"},
                 color_discrete_sequence=[BLUE],
+                hover_data={"location": True, "average_pedestrian_density": ":.1f", "frames": ":,"},
             )
-            st.plotly_chart(finish_chart(fig, 390), use_container_width=True, config={"displayModeBar": False})
+            fig.update_yaxes(categoryorder="array", categoryarray=camera_order, autorange="reversed")
+            fig.update_traces(marker_line_color="white", marker_line_width=1.0, opacity=.92, width=.58)
+            fig = finish_chart(fig, max(390, len(ranking) * 28))
+            fig.update_layout(margin=dict(l=88, r=24, t=88, b=44), bargap=.28)
+            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
         if not hourly.empty and hourly["pedestrian_density_pct"].notna().any():
             trend = hourly.dropna(subset=["pedestrian_density_pct"])
             fig = px.bar(
@@ -1115,16 +1121,29 @@ def render_pedestrian_analysis(context, filtered, full):
                 color_discrete_map={"Weekday": NAVY, "Weekend": AMBER},
             )
             st.plotly_chart(finish_chart(fig, 360), use_container_width=True, config={"displayModeBar": False})
-            weekly = filtered.groupby(["weekday", "hour"], as_index=False)["sidewalk_pedestrian_density_pct"].mean().dropna()
             order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-            if not weekly.empty:
+            hour_order = list(range(6, 22))
+            weekly = filtered.groupby(["weekday", "hour"], as_index=False).agg(
+                sidewalk_pedestrian_density_pct=("sidewalk_pedestrian_density_pct", "mean"),
+                frames=("sidewalk_pedestrian_density_pct", "size"),
+            )
+            complete_hours = pd.MultiIndex.from_product([order, hour_order], names=["weekday", "hour"])
+            weekly = weekly.set_index(["weekday", "hour"]).reindex(complete_hours).reset_index()
+            weekly["hour_label"] = weekly["hour"].map(lambda value: f"{int(value):02d}:00")
+            weekly["frames"] = weekly["frames"].fillna(0).astype(int)
+            if weekly["sidewalk_pedestrian_density_pct"].notna().any():
                 fig = px.density_heatmap(
-                    weekly, x="hour", y="weekday", z="sidewalk_pedestrian_density_pct",
-                    category_orders={"weekday": order},
+                    weekly, x="hour_label", y="weekday", z="sidewalk_pedestrian_density_pct",
+                    category_orders={"weekday": order, "hour_label": [f"{hour:02d}:00" for hour in hour_order]},
                     color_continuous_scale=CHART_GREEN_RED_SCALE,
-                    labels={"sidewalk_pedestrian_density_pct": "Pedestrian density (%)", "hour": "Hour", "weekday": "Day"},
+                    labels={"sidewalk_pedestrian_density_pct": "Pedestrian density (%)", "hour_label": "Hour", "weekday": "Day"},
+                    hover_data={"frames": ":,", "sidewalk_pedestrian_density_pct": ":.1f"},
                 )
-                st.plotly_chart(finish_chart(fig, 350), use_container_width=True, config={"displayModeBar": False})
+                fig.update_layout(width=1040)
+                fig.update_xaxes(tickangle=-45)
+                heatmap_column = st.columns([.2, 4.4, .2])[1]
+                with heatmap_column:
+                    st.plotly_chart(finish_chart(fig, 600), use_container_width=True, config={"displayModeBar": False})
             peak = trend.loc[trend.groupby("day_type")["pedestrian_density_pct"].idxmax()].copy()
             peak["hour"] = peak["hour"].map(lambda value: f"{int(value):02d}:00")
             st.dataframe(peak.rename(columns={"day_type": "Day type", "hour": "Peak hour", "pedestrian_density_pct": "Mean density (%)"})[["Day type", "Peak hour", "Mean density (%)"]], hide_index=True, use_container_width=True)
@@ -1154,7 +1173,7 @@ def render_pedestrian_analysis(context, filtered, full):
             fig = px.bar(region_table, x="region", y="average_people_per_frame", color="region", labels={"region": "LabelMe region", "average_people_per_frame": "Average people per frame"}, color_discrete_sequence=CHART_SERIES)
             st.plotly_chart(finish_chart(fig, 320), use_container_width=True, config={"displayModeBar": False})
         else:
-            st.info("Region-specific pedestrian counts are not present in the current CSV. Update the pipeline and rerun run_all.py to populate road, crosswalk, highway and background pedestrian fields.")
+            st.info("The current results CSV has no usable pedestrian counts split by labeled region. Overall pedestrian charts still work; this only affects the zone-specific breakdown. Rerun the region-aware batch pipeline to write road, crosswalk, highway and background pedestrian-count columns.")
     with tabs[3]:
         st.subheader("Inspect one camera zone and frame")
         camera_ids = sorted_camera_ids(filtered["camera_id"].unique())
