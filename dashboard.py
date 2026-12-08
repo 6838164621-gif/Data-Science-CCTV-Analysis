@@ -434,16 +434,6 @@ def render_camera_map(summary, metric, metric_title, height=450):
         st.caption("OpenStreetMap road geometry was unavailable; camera points remain available.")
     else:
         st.caption("Zoom out for camera points and zoom in for colored road segments. Road geometry © OpenStreetMap contributors.")
-    legend = "".join(
-        f"<span class='map-legend-item'><i style='background:rgb({c[0]},{c[1]},{c[2]})'></i>{label}</span>"
-        for label, c in LEVEL_COLORS.items()
-    )
-    st.markdown(
-        f"<div class='map-legend'><b>{metric_title} scale</b>{legend}</div>",
-        unsafe_allow_html=True,
-    )
-
-
 def render_simple_map(camera, places=None, incidents=None, flood=None, height=420):
     layers = []
     center = pd.DataFrame([camera])
@@ -748,11 +738,25 @@ def render_overview(context, filtered, full):
         st.subheader("Where camera-measured density is concentrated")
         render_camera_map(summary, "average_density", "Average CCTV vehicle density (%)")
     with right:
-        st.subheader("Highest-density camera angles")
-        ranking = summary.sort_values("average_density", ascending=False).head(10).copy()
+        st.subheader("Camera density ranking")
+        sort_direction = st.selectbox("Sort camera density", ["Descending", "Ascending"], key="overview_density_sort")
+        ranking = summary.sort_values("average_density", ascending=sort_direction == "Ascending").head(10).copy()
         ranking["camera_label"] = ranking["camera_id"] + " · " + ranking["location"].str.slice(0, 28)
-        fig = px.bar(ranking.sort_values("average_density"), x="average_density", y="camera_label", orientation="h", color="average_density", range_color=[0, 100], color_continuous_scale=CHART_GREEN_RED_SCALE, labels={"average_density": "Mean density (%)", "camera_label": ""})
-        st.plotly_chart(finish_chart(fig, 390), use_container_width=True, config={"displayModeBar": False})
+        camera_order = ranking["camera_label"].astype(str).tolist()
+        fig = px.bar(
+            ranking, x="average_density", y="camera_label", orientation="h",
+            color="average_density", range_color=[0, 100],
+            color_continuous_scale=CHART_GREEN_RED_SCALE,
+            category_orders={"camera_label": camera_order},
+            labels={"average_density": "Mean density (%)", "camera_label": "Camera angle"},
+            hover_data={"location": True, "average_density": ":.1f"},
+        )
+        fig.update_yaxes(categoryorder="array", categoryarray=camera_order, autorange="reversed")
+        fig.update_traces(marker_line_color="white", marker_line_width=1.0, opacity=.92, width=.58)
+        fig = finish_chart(fig, max(390, len(ranking) * 28))
+        fig.update_layout(margin=dict(l=88, r=24, t=88, b=44), bargap=.28)
+        fig.update_coloraxes(showscale=False)
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
     st.caption("The map and charts summarize detections in sampled CCTV images. They do not establish road throughput or congestion without calibrated flow data.")
 
 
@@ -1074,21 +1078,24 @@ def render_pedestrian_analysis(context, filtered, full):
             st.subheader("Pedestrian density by camera")
             render_camera_map(pedestrian, "average_pedestrian_density", "Average pedestrian density (%)")
         with right:
-            st.subheader("Highest pedestrian-density cameras")
-            ranking = pedestrian.sort_values("average_pedestrian_density", ascending=False).head(12).copy()
+            st.subheader("Pedestrian density ranking")
+            sort_direction = st.selectbox("Sort pedestrian density", ["Descending", "Ascending"], key="pedestrian_density_sort")
+            ranking = pedestrian.sort_values("average_pedestrian_density", ascending=sort_direction == "Ascending").head(12).copy()
             camera_order = ranking["camera_id"].astype(str).tolist()
             fig = px.bar(
-                ranking.sort_values("average_pedestrian_density"),
+                ranking,
                 x="average_pedestrian_density", y="camera_id", orientation="h",
                 category_orders={"camera_id": camera_order},
                 labels={"average_pedestrian_density": "Mean pedestrian density (%)", "camera_id": "Camera angle"},
-                color_discrete_sequence=[BLUE],
+                color="average_pedestrian_density", range_color=[0, 100],
+                color_continuous_scale=CHART_GREEN_RED_SCALE,
                 hover_data={"location": True, "average_pedestrian_density": ":.1f", "frames": ":,"},
             )
             fig.update_yaxes(categoryorder="array", categoryarray=camera_order, autorange="reversed")
             fig.update_traces(marker_line_color="white", marker_line_width=1.0, opacity=.92, width=.58)
             fig = finish_chart(fig, max(390, len(ranking) * 28))
             fig.update_layout(margin=dict(l=88, r=24, t=88, b=44), bargap=.28)
+            fig.update_coloraxes(showscale=False)
             st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
         if not hourly.empty and hourly["pedestrian_density_pct"].notna().any():
             trend = hourly.dropna(subset=["pedestrian_density_pct"])
