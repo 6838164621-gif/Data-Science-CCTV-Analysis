@@ -1051,23 +1051,13 @@ def render_pedestrian_analysis(context, filtered, full):
     page_header(
         "PEDESTRIAN ANALYSIS",
         "Where pedestrian activity appears",
-        "Review pedestrian density, time patterns and zone-specific evidence alongside vehicle density",
+        "Review miscellaneous pedestrian activity and time patterns alongside vehicle density",
     )
     pedestrian = pedestrian_camera_summary(filtered)
     if pedestrian.empty:
         st.info("No pedestrian rows match the current filters.")
         return
     hourly = hourly_pedestrians(filtered)
-    available_region_columns = {
-        "Road": "road_pedestrian_count",
-        "Crosswalk": "crosswalk_pedestrian_count",
-        "Highway": "highway_pedestrian_count",
-        "Background": "background_pedestrian_count",
-    }
-    region_data_available = any(
-        column in filtered and filtered[column].notna().any()
-        for column in available_region_columns.values()
-    )
     tabs = st.tabs(["Overview", "Time patterns", "Pedestrians vs vehicles", "Zone inspector"])
     with tabs[0]:
         cards = st.columns(4)
@@ -1107,7 +1097,7 @@ def render_pedestrian_analysis(context, filtered, full):
                 color_discrete_map={"Weekday": NAVY, "Weekend": AMBER},
             )
             st.plotly_chart(finish_chart(fig, 300), use_container_width=True, config={"displayModeBar": False})
-        st.caption("For cameras without an explicit sidewalk polygon, the batch workflow uses labeled background as the pedestrian-area fallback. This is a region-of-interest measure, not a complete population estimate.")
+        st.caption("Pedestrian detections are treated as miscellaneous activity in the final analysis. The values are not interpreted as reliable road, sidewalk, crosswalk or highway classifications.")
     with tabs[1]:
         st.subheader("Pedestrian time patterns")
         if hourly.empty or not hourly["pedestrian_density_pct"].notna().any():
@@ -1164,16 +1154,6 @@ def render_pedestrian_analysis(context, filtered, full):
             )
             st.plotly_chart(finish_chart(fig, 380), use_container_width=True, config={"displayModeBar": False})
             st.caption("A correlation here describes co-movement in this sampled dataset; it does not show that vehicles caused pedestrian activity or the reverse.")
-        if region_data_available:
-            st.subheader("Pedestrians by labeled region")
-            region_rows = []
-            for label, column in available_region_columns.items():
-                region_rows.append({"region": label, "average_people_per_frame": pd.to_numeric(filtered[column], errors="coerce").mean()})
-            region_table = pd.DataFrame(region_rows).dropna(subset=["average_people_per_frame"])
-            fig = px.bar(region_table, x="region", y="average_people_per_frame", color="region", labels={"region": "LabelMe region", "average_people_per_frame": "Average people per frame"}, color_discrete_sequence=CHART_SERIES)
-            st.plotly_chart(finish_chart(fig, 320), use_container_width=True, config={"displayModeBar": False})
-        else:
-            st.info("The current results CSV has no usable pedestrian counts split by labeled region. Overall pedestrian charts still work; this only affects the zone-specific breakdown. Rerun the region-aware batch pipeline to write road, crosswalk, highway and background pedestrian-count columns.")
     with tabs[3]:
         st.subheader("Inspect one camera zone and frame")
         camera_ids = sorted_camera_ids(filtered["camera_id"].unique())
@@ -1192,11 +1172,7 @@ def render_pedestrian_analysis(context, filtered, full):
                 st.image(source, caption=Path(frame_name).name, use_container_width=True)
             with right:
                 st.image(overlay, caption="Saved manual regions", use_container_width=True)
-            row = selected[selected["image"].eq(frame_name)].iloc[0]
-            if region_data_available:
-                region_counts = {label: row.get(column) for label, column in available_region_columns.items()}
-                st.dataframe(pd.DataFrame([region_counts]).T.rename(columns={0: "People detected"}), use_container_width=True)
-            st.caption(f"Annotation: {annotation_path if annotation_path else 'not found'}. Region-specific fields appear after the updated batch has been rerun.")
+            st.caption(f"Annotation: {annotation_path if annotation_path else 'not found'}. Saved polygons are shown for visual reference; pedestrian detections are treated as miscellaneous activity in the final analysis.")
 
 
 def _format_value(value):
