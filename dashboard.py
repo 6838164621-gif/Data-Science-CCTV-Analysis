@@ -101,6 +101,20 @@ def gradient_color(value, minimum, maximum, alpha=235):
     return [int(final_hex[offset:offset + 2], 16) for offset in (1, 3, 5)] + [alpha]
 
 
+def distribution_description(values):
+    clean = pd.to_numeric(values, errors="coerce").dropna()
+    if len(clean) < 3:
+        return "not enough observations to describe the shape"
+    skewness = float(clean.skew())
+    if skewness > .5:
+        shape = "right-skewed"
+    elif skewness < -.5:
+        shape = "left-skewed"
+    else:
+        shape = "roughly balanced"
+    return f"{shape} (skewness {skewness:.2f})"
+
+
 def read_csv(path):
     path = Path(path)
     if not path.is_file():
@@ -955,20 +969,20 @@ def render_traffic_patterns(context, filtered):
     st.subheader("Average density by camera angle")
     sort_direction = st.selectbox("Sort average density", ["Descending", "Ascending"], key="vehicle_comparison_sort")
     summary_ranked = summary.sort_values("average_density", ascending=sort_direction == "Ascending")
-    visible = summary_ranked.head(20).copy()
+    visible = summary_ranked.copy()
     camera_order = visible["camera_id"].astype(str).tolist()
     density_minimum, density_maximum = metric_range(summary, "average_density")
     fig = px.bar(
-        visible, x="average_density", y="camera_id", color="average_density",
-        orientation="h", category_orders={"camera_id": camera_order},
+        visible, x="camera_id", y="average_density", color="average_density",
+        category_orders={"camera_id": camera_order},
         labels={"average_density": "Average normalized density (%)", "camera_id": "Camera angle"},
         range_color=[density_minimum, density_maximum], color_continuous_scale=CHART_GREEN_RED_SCALE,
         hover_data={"location": True, "average_density": ":.1f", "frames": ":,"},
     )
-    fig.update_yaxes(categoryorder="array", categoryarray=camera_order, autorange="reversed")
-    fig.update_traces(marker_line_color="white", marker_line_width=1.0, opacity=.92, width=.58)
-    fig = finish_chart(fig, max(560, len(visible) * 17))
-    fig.update_layout(margin=dict(l=88, r=24, t=108, b=44), bargap=.28)
+    fig.update_xaxes(categoryorder="array", categoryarray=camera_order, tickangle=-60, tickfont=dict(size=9), showgrid=False)
+    fig.update_traces(marker_line_color="white", marker_line_width=.6, opacity=.92, width=.72)
+    fig = finish_chart(fig, 520)
+    fig.update_layout(margin=dict(l=62, r=24, t=88, b=112), bargap=.08)
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
     highest_vehicle = visible.loc[visible["average_density"].idxmax()]
     lowest_vehicle = visible.loc[visible["average_density"].idxmin()]
@@ -981,9 +995,10 @@ def render_traffic_patterns(context, filtered):
         st.metric("Lowest average density", f"Camera {lowest_vehicle.camera_id}", f"{lowest_vehicle.average_density:.1f}%", delta_color="off")
         st.caption(str(lowest_vehicle.location))
     st.markdown(
-        f"<div class='chart-summary'><b>Summary:</b> Among the {len(visible)} displayed camera angles, camera "
+        f"<div class='chart-summary'><b>Summary:</b> Across all {len(visible)} selected camera angles, camera "
         f"<b>{highest_vehicle.camera_id}</b> has the highest average density at <b>{highest_vehicle.average_density:.1f}%</b>, "
         f"while camera <b>{lowest_vehicle.camera_id}</b> has the lowest at <b>{lowest_vehicle.average_density:.1f}%</b>. "
+        f"The sorted distribution is <b>{distribution_description(visible['average_density'])}</b>. "
         "Averages use the selected date and capture-hour filters.</div>",
         unsafe_allow_html=True,
     )
@@ -993,14 +1008,13 @@ def render_traffic_patterns(context, filtered):
     ratio_minimum, ratio_maximum = metric_range(summary, "motorcycle_car_ratio")
     ratio_ranked = summary.dropna(subset=["motorcycle_car_ratio"]).copy()
     ratio_ranked = ratio_ranked.sort_values("motorcycle_car_ratio", ascending=ratio_sort_direction == "Ascending")
-    ratio_ranked = ratio_ranked.head(20).copy()
     if ratio_ranked.empty:
         st.info("No motorcycle-to-car ratios are available for the selected filters.")
         return
     ratio_order = ratio_ranked["camera_id"].astype(str).tolist()
     ratio_fig = px.bar(
-        ratio_ranked, x="motorcycle_car_ratio", y="camera_id", color="motorcycle_car_ratio",
-        orientation="h", category_orders={"camera_id": ratio_order},
+        ratio_ranked, x="camera_id", y="motorcycle_car_ratio", color="motorcycle_car_ratio",
+        category_orders={"camera_id": ratio_order},
         labels={"motorcycle_car_ratio": "Motorcycles per car", "camera_id": "Camera angle"},
         range_color=[ratio_minimum, ratio_maximum], color_continuous_scale=CHART_GREEN_RED_SCALE,
         hover_data={
@@ -1008,22 +1022,22 @@ def render_traffic_patterns(context, filtered):
             "average_density": ":.1f", "average_cars": ":.2f", "average_motorcycles": ":.2f",
         },
     )
-    ratio_fig.update_yaxes(categoryorder="array", categoryarray=ratio_order, autorange="reversed")
-    ratio_fig.update_traces(marker_line_color="white", marker_line_width=1.0, opacity=.92, width=.58)
-    ratio_fig = finish_chart(ratio_fig, max(560, len(ratio_ranked) * 17))
+    ratio_fig.update_xaxes(categoryorder="array", categoryarray=ratio_order, tickangle=-60, tickfont=dict(size=9), showgrid=False)
+    ratio_fig.update_traces(marker_line_color="white", marker_line_width=.6, opacity=.92, width=.72)
+    ratio_fig = finish_chart(ratio_fig, 520)
     ratio_fig.update_layout(
-        margin=dict(l=88, r=24, t=58, b=44), bargap=.28,
+        margin=dict(l=62, r=24, t=88, b=112), bargap=.08,
         coloraxis_colorbar=dict(title="Motorcycles : cars"),
     )
     st.plotly_chart(ratio_fig, use_container_width=True, config={"displayModeBar": False})
     ratio_high = ratio_ranked.loc[ratio_ranked["motorcycle_car_ratio"].idxmax()]
     ratio_low = ratio_ranked.loc[ratio_ranked["motorcycle_car_ratio"].idxmin()]
     st.markdown(
-        f"<div class='chart-summary'><b>Summary:</b> Among the {len(ratio_ranked)} displayed camera angles, camera "
+        f"<div class='chart-summary'><b>Summary:</b> Across all {len(ratio_ranked)} selected camera angles, camera "
         f"<b>{ratio_high.camera_id}</b> has the highest motorcycle-to-car ratio at "
         f"<b>{ratio_high.motorcycle_car_ratio:.2f}:1</b>, while camera <b>{ratio_low.camera_id}</b> has the lowest at "
         f"<b>{ratio_low.motorcycle_car_ratio:.2f}:1</b>. The ratio uses the selected rows and is sorted "
-        f"{ratio_sort_direction.lower()}.</div>",
+        f"{ratio_sort_direction.lower()}. The sorted distribution is <b>{distribution_description(ratio_ranked['motorcycle_car_ratio'])}</b>.</div>",
         unsafe_allow_html=True,
     )
 
