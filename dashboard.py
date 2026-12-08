@@ -561,12 +561,13 @@ def inject_style():
         .stApp {{ background: {PAGE_BG}; color: {INK}; }}
         [data-testid="stHeader"] {{ background: transparent; }}
         [data-testid="stSidebar"] {{ background: {CARD_BG}; border-right: 1px solid {BORDER}; }}
+        [data-testid="stSidebar"] [data-testid="stSidebarContent"] {{ padding: .8rem .7rem .65rem; }}
         [data-testid="stSidebar"] * {{ color: {INK} !important; }}
         [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p {{ color: {INK} !important; }}
         [data-testid="stSidebar"] [data-testid="stButton"] > button {{
-            width: 100%; min-height: 2.25rem; justify-content: flex-start; text-align: left;
+            width: 100%; min-height: 2rem; justify-content: flex-start; text-align: left;
             border: 1px solid transparent; border-radius: 10px; background: transparent;
-            color: {INK} !important; padding: .45rem .7rem; font-weight: 500;
+            color: {INK} !important; padding: .3rem .65rem; font-weight: 500;
         }}
         [data-testid="stSidebar"] [data-testid="stButton"] > button:hover {{ background: #EEF3FF; border-color: #D7E2FF; color: {BLUE} !important; }}
         [data-testid="stSidebar"] [data-testid="stButton"] > button[kind="primary"] {{ background: #E7EEFF; border-color: #C9D8FF; color: {BLUE} !important; font-weight: 700; }}
@@ -602,8 +603,8 @@ def inject_style():
         .intel-subtitle {{ color: {MUTED}; font-size: 1rem; margin-top: -12px; margin-bottom: 1.1rem; }}
         .insight-box {{ background: {TEAL_LIGHT}; border-left: 4px solid {TEAL}; padding: 14px 18px; border-radius: 10px; margin: 12px 0 18px; color: {INK}; }}
         .source-note {{ color: {MUTED}; font-size: .82rem; }}
-        .sidebar-brand {{ color: {NAVY}; font-size: 1rem; font-weight: 800; letter-spacing: .02em; line-height: 1.2; margin: .4rem 0 1.1rem; }}
-        .sidebar-section {{ color: {MUTED}; font-size: .68rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; margin: 1.1rem 0 .25rem; }}
+        .sidebar-brand {{ color: {NAVY}; font-size: 1rem; font-weight: 800; letter-spacing: .02em; line-height: 1.2; margin: .15rem 0 .55rem; }}
+        .sidebar-section {{ color: {MUTED}; font-size: .68rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; margin: .72rem 0 .12rem; }}
         .map-legend {{ display: flex; flex-wrap: nowrap; align-items: center; gap: .85rem; margin: .25rem 0 .5rem; color: {INK}; font-size: .8rem; white-space: nowrap; }}
         .map-legend-item {{ display: inline-flex; align-items: center; gap: .28rem; }}
         .map-legend-item i {{ display: inline-block; width: .62rem; height: .62rem; border-radius: 50%; }}
@@ -621,10 +622,10 @@ def sidebar_controls(context):
         st.markdown("<div class='sidebar-brand'>BANGKOK TRAFFIC<br/>INTELLIGENCE</div>", unsafe_allow_html=True)
         page = st.session_state.get("dashboard_page", "Project Overview")
         sections = [
-            ("EXPLORE", ["Project Overview", "Traffic Patterns"]),
+            ("OVERVIEW", ["Project Overview", "Traffic Patterns"]),
             ("CAMERAS", ["Camera Explorer", "Segmentation & Zones"]),
             ("PEDESTRIANS", ["Pedestrian Analysis"]),
-            ("CONTEXT", ["External Context", "External Factors"]),
+            ("EXTERNAL RESOURCES", ["External Context", "External Factors"]),
             ("REFERENCE", ["Sources & Methodology"]),
         ]
         for section, options in sections:
@@ -695,16 +696,19 @@ def render_overview(context, filtered, full):
     st.subheader("Overall traffic pattern")
     daily = filtered.groupby("date", as_index=False).agg(density=("traffic_density_pct", "mean"), frames=("traffic_density_pct", "size"))
     if not daily.empty:
-        fig = px.line(daily, x="date", y="density", markers=True, labels={"density": "Mean normalized density (%)", "date": "Date"})
-        weekend_dates = pd.to_datetime(daily.loc[pd.to_datetime(daily["date"]).dt.dayofweek >= 5, "date"])
-        if not weekend_dates.empty:
-            fig.add_vrect(
-                x0=weekend_dates.min() - pd.Timedelta(hours=12),
-                x1=weekend_dates.max() + pd.Timedelta(hours=12),
-                fillcolor=TEAL_LIGHT, opacity=.75, line_width=0, layer="below",
-            )
-        st.plotly_chart(finish_chart(fig, 300), use_container_width=True, config={"displayModeBar": False})
-        st.caption("Weekend days are shaded in teal; weekdays remain unshaded.")
+        daily["day_type"] = np.where(pd.to_datetime(daily["date"]).dt.dayofweek >= 5, "Weekend", "Weekday")
+        daily["date_label"] = pd.to_datetime(daily["date"]).map(lambda value: f"{value:%b} {value.day}")
+        fig = px.bar(
+            daily, x="date_label", y="density", color="day_type",
+            category_orders={"date_label": daily["date_label"].tolist(), "day_type": ["Weekday", "Weekend"]},
+            color_discrete_map={"Weekday": BLUE, "Weekend": AMBER},
+            hover_data={"frames": ":,", "density": ":.1f", "day_type": True, "date_label": False},
+            labels={"density": "Mean normalized density (%)", "date_label": "Date", "day_type": "Day type"},
+        )
+        fig.update_traces(marker_line_color="white", marker_line_width=1.4, opacity=.92)
+        fig.update_layout(bargap=.32, hovermode="x unified")
+        st.plotly_chart(finish_chart(fig, 320), use_container_width=True, config={"displayModeBar": False})
+        st.caption("Weekend bars are amber and weekday bars are blue. Values are normalized image-based density, not calibrated traffic flow.")
     st.caption("The map and charts summarize detections in sampled CCTV images. They do not establish road throughput or congestion without calibrated flow data.")
 
 
@@ -780,10 +784,10 @@ def render_camera_explorer(context, filtered, full):
     detail_left, detail_right = st.columns(2)
     with detail_left:
         st.subheader("Weather and air quality")
-        if not weather.empty:
-            st.write(f"Mean temperature: **{weather.temperature_c.mean():.1f} °C** · rainfall: **{weather.rain_mm.sum():.1f} mm**")
-        if not pm.empty:
-            st.write(f"Mean modeled PM2.5: **{pm.pm25_ugm3.mean():.1f} µg/m³**")
+        weather_widgets = st.columns(3)
+        weather_widgets[0].metric("Mean temperature", f"{weather.temperature_c.mean():.1f} °C" if not weather.empty else "Unavailable")
+        weather_widgets[1].metric("Rainfall total", f"{weather.rain_mm.sum():.1f} mm" if not weather.empty else "Unavailable")
+        weather_widgets[2].metric("Mean modeled PM2.5", f"{pm.pm25_ugm3.mean():.1f} µg/m³" if not pm.empty else "Unavailable")
         if weather.empty and pm.empty:
             st.info("No matched local weather or modeled PM2.5 rows are available.")
     with detail_right:
@@ -817,7 +821,10 @@ def render_traffic_patterns(context, filtered):
     weekly = filtered.groupby(["weekday", "hour"], as_index=False)["traffic_density_pct"].mean()
     order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     fig = px.density_heatmap(weekly, x="hour", y="weekday", z="traffic_density_pct", category_orders={"weekday": order}, color_continuous_scale=[[0, "#D9F3F0"], [.5, "#5EA7A0"], [1, RED]], labels={"traffic_density_pct": "Density (%)", "hour": "Hour", "weekday": "Day"})
-    st.plotly_chart(finish_chart(fig, 330), use_container_width=True, config={"displayModeBar": False})
+    fig.update_layout(width=620)
+    heatmap_column = st.columns([.65, 1.7, .65])[1]
+    with heatmap_column:
+        st.plotly_chart(finish_chart(fig, 600), use_container_width=True, config={"displayModeBar": False})
     st.subheader("Camera behavior clusters")
     profile = filtered.pivot_table(index="camera_id", columns=["day_type", "hour"], values="traffic_density_pct", aggfunc="mean")
     if len(profile) >= 3:
@@ -836,10 +843,38 @@ def render_traffic_patterns(context, filtered):
     else:
         st.info("At least three cameras are needed for behavior clustering.")
     st.subheader("Vehicle group comparison")
-    vehicle = summary.melt(id_vars=["camera_id", "location"], value_vars=["average_cars", "average_motorcycles"], var_name="vehicle_group", value_name="average_volume")
+    sort_direction = st.selectbox("Sort cameras by combined average volume", ["Descending", "Ascending"], key="vehicle_comparison_sort")
+    summary_ranked = summary.assign(combined_volume=summary["average_cars"] + summary["average_motorcycles"])
+    summary_ranked = summary_ranked.sort_values("combined_volume", ascending=sort_direction == "Ascending")
+    visible = summary_ranked.head(12).copy()
+    vehicle = visible.melt(id_vars=["camera_id", "location"], value_vars=["average_cars", "average_motorcycles"], var_name="vehicle_group", value_name="average_volume")
     vehicle["vehicle_group"] = vehicle["vehicle_group"].map({"average_cars": "Cars / large vehicles", "average_motorcycles": "Motorcycles"})
-    fig = px.bar(vehicle.sort_values("average_volume", ascending=False).head(24), x="average_volume", y="camera_id", color="vehicle_group", orientation="h", barmode="group", labels={"average_volume": "Average detections per frame", "camera_id": "Camera", "vehicle_group": "Vehicle group"}, color_discrete_map={"Cars / large vehicles": TEAL, "Motorcycles": AMBER})
-    st.plotly_chart(finish_chart(fig, 480), use_container_width=True, config={"displayModeBar": False})
+    camera_order = visible["camera_id"].astype(str).tolist()
+    vehicle["camera_id"] = vehicle["camera_id"].astype(str)
+    fig = px.bar(
+        vehicle, x="average_volume", y="camera_id", color="vehicle_group",
+        orientation="h", barmode="group", category_orders={"camera_id": camera_order},
+        labels={"average_volume": "Average detections per frame", "camera_id": "Camera", "vehicle_group": "Vehicle group"},
+        color_discrete_map={"Cars / large vehicles": TEAL, "Motorcycles": AMBER},
+        hover_data={"location": True, "average_volume": ":.2f"},
+    )
+    fig.update_yaxes(categoryorder="array", categoryarray=camera_order, autorange="reversed")
+    fig.update_traces(marker_line_color="white", marker_line_width=1.2, opacity=.92)
+    fig = finish_chart(fig, 500)
+    fig.update_layout(
+        margin=dict(l=72, r=24, t=86, b=44), bargap=.22, bargroupgap=.08,
+        legend=dict(orientation="h", y=1.12, x=0, bgcolor="rgba(255,255,255,.72)", bordercolor=BORDER, borderwidth=1),
+    )
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    highest_vehicle = summary_ranked.loc[summary_ranked["combined_volume"].idxmax()]
+    lowest_vehicle = summary_ranked.loc[summary_ranked["combined_volume"].idxmin()]
+    selected_order_note = "highest" if sort_direction == "Descending" else "lowest"
+    st.markdown(
+        f"<div class='insight-box'><b>Range:</b> camera <b>{highest_vehicle.camera_id}</b> has the highest combined average vehicle volume "
+        f"(<b>{highest_vehicle.combined_volume:.2f}</b> detections per frame), while camera <b>{lowest_vehicle.camera_id}</b> has the lowest "
+        f"(<b>{lowest_vehicle.combined_volume:.2f}</b>). The chart is sorted {sort_direction.lower()} and shows the {selected_order_note}-volume {len(visible)} cameras.</div>",
+        unsafe_allow_html=True,
+    )
 
 
 def render_segmentation_zones(context, full):
@@ -1063,8 +1098,17 @@ def render_external_context(context, filtered):
         fig = px.line(trend, x="time", y=metric, markers=True, labels={metric: metric.replace("_", " ").title(), "time": "Local time"})
         st.plotly_chart(finish_chart(fig, 340), use_container_width=True, config={"displayModeBar": False})
         comparison = weather.assign(rain_group=np.where(weather["rain_mm"] > 0, "Rain present", "No rain")).groupby("rain_group", as_index=False).agg(mean_density=("traffic_density_pct", "mean"), frames=("traffic_density_pct", "size"))
-        fig = px.bar(comparison, x="rain_group", y="mean_density", text="frames", labels={"rain_group": "Hourly rainfall condition", "mean_density": "Mean normalized density (%)"}, color="rain_group", color_discrete_map={"Rain present": BLUE, "No rain": TEAL})
-        st.plotly_chart(finish_chart(fig, 300), use_container_width=True, config={"displayModeBar": False})
+        st.subheader("Density by rainfall condition")
+        fig = px.bar(
+            comparison, x="rain_group", y="mean_density", color="rain_group",
+            category_orders={"rain_group": ["No rain", "Rain present"]},
+            hover_data={"frames": ":,", "mean_density": ":.1f"},
+            labels={"rain_group": "Hourly rainfall condition", "mean_density": "Mean normalized density (%)"},
+            color_discrete_map={"Rain present": BLUE, "No rain": TEAL},
+        )
+        fig.update_traces(marker_line_color="white", marker_line_width=1.5, opacity=.92)
+        fig.update_layout(bargap=.38)
+        st.plotly_chart(finish_chart(fig, 320), use_container_width=True, config={"displayModeBar": False})
         st.caption("Weather comes from the saved Open-Meteo historical weather export matched to the nearest camera grid and hour; it is not a station measurement at each camera.")
     elif category == "Modeled air quality":
         pm = hourly_pm(context, filtered)
@@ -1173,7 +1217,7 @@ def render_external_context(context, filtered):
 
 
 def render_external_factors(context, filtered):
-    page_header("EXTERNAL FACTORS ANALYSIS", "Test relationships carefully", "Use matched observations to explore associations; correlation is not evidence of causation")
+    page_header("EXTERNAL FACTORS ANALYSIS", "Various relationships with density", "Use matched observations to explore associations; correlation is not evidence of causation")
     factor = st.selectbox("Factor to compare with CCTV density", ["Rainfall", "Temperature", "Humidity", "Cloud cover", "Modeled PM2.5", "Schools within 500 m", "Traffic signals within 300 m", "Flood-risk locations within 500 m", "Nearest OSM road class"])
     if factor in {"Rainfall", "Temperature", "Humidity", "Cloud cover"}:
         data = hourly_weather(context, filtered)
@@ -1230,7 +1274,7 @@ def render_external_factors(context, filtered):
 
 
 def render_sources_methodology(context):
-    page_header("SOURCES & METHODOLOGY", "How the evidence was assembled", "A transparent record of processing, coverage and limitations")
+    page_header("SOURCES & METHODOLOGY", "Workflow", "A transparent record of processing, coverage and limitations")
     traffic = context["traffic"]
     files = context["files"]
     sources = context["sources"]
