@@ -471,11 +471,11 @@ def render_simple_map(camera, places=None, incidents=None, flood=None, height=42
 
 def finish_chart(fig, height=350):
     fig.update_layout(
-        template="plotly_white", height=height, margin=dict(l=12, r=12, t=48, b=12),
+        template="plotly_white", height=height, margin=dict(l=12, r=12, t=88, b=12),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         font=dict(family="Arial", color=INK),
         legend=dict(
-            orientation="h", y=1.08, x=0,
+            orientation="h", y=1.16, yanchor="bottom", x=0, xanchor="left",
             font=dict(color=INK),
             title=dict(font=dict(color=INK)),
         ),
