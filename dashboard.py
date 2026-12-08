@@ -668,6 +668,45 @@ def page_header(kicker, title, subtitle):
     st.markdown(f"<div class='intel-subtitle'>{subtitle}</div>", unsafe_allow_html=True)
 
 
+def render_overall_traffic_pattern(filtered):
+    st.subheader("Overall traffic pattern")
+    daily = filtered.groupby("date", as_index=False).agg(
+        density=("traffic_density_pct", "mean"),
+        frames=("traffic_density_pct", "size"),
+    )
+    if daily.empty:
+        st.info("No daily traffic rows match the current filters.")
+        return
+    daily["day_type"] = np.where(pd.to_datetime(daily["date"]).dt.dayofweek >= 5, "Weekend", "Weekday")
+    daily["date_label"] = pd.to_datetime(daily["date"]).map(lambda value: f"{value:%b} {value.day}")
+    fig = px.bar(
+        daily, x="date_label", y="density", color="day_type",
+        category_orders={"date_label": daily["date_label"].tolist(), "day_type": ["Weekday", "Weekend"]},
+        color_discrete_map={"Weekday": BLUE, "Weekend": AMBER},
+        hover_data={"frames": ":,", "density": ":.1f", "day_type": True, "date_label": False},
+        labels={"density": "Mean normalized density (%)", "date_label": "Date", "day_type": "Day type"},
+    )
+    fig.update_traces(marker_line_color="white", marker_line_width=1.4, opacity=.92)
+    fig.update_layout(bargap=.32, hovermode="x unified")
+    fig = finish_chart(fig, 320)
+    fig.update_layout(
+        margin=dict(l=60, r=20, t=102, b=48),
+        legend=dict(
+            orientation="h", y=1.16, x=0, yanchor="bottom",
+            bgcolor="rgba(255,255,255,.78)", bordercolor=BORDER, borderwidth=1,
+        ),
+    )
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    highest = daily.loc[daily["density"].idxmax()]
+    lowest = daily.loc[daily["density"].idxmin()]
+    highest_date = pd.Timestamp(highest["date"])
+    lowest_date = pd.Timestamp(lowest["date"])
+    st.caption(
+        f"The selected period is highest on {highest_date:%b} {highest_date.day} at {highest.density:.1f}% and lowest on "
+        f"{lowest_date:%b} {lowest_date.day} at {lowest.density:.1f}%. Weekend bars are amber and weekday bars are blue."
+    )
+
+
 def render_overview(context, filtered, full):
     page_header("PROJECT OVERVIEW", "Bangkok Traffic Intelligence", "Understanding urban mobility through computer vision and contextual data")
     summary = camera_summary(filtered)
@@ -702,30 +741,6 @@ def render_overview(context, filtered, full):
         ranking["camera_label"] = ranking["camera_id"] + " · " + ranking["location"].str.slice(0, 28)
         fig = px.bar(ranking.sort_values("average_density"), x="average_density", y="camera_label", orientation="h", color="average_density", color_continuous_scale=[[0, "#8BB9B2"], [1, RED]], labels={"average_density": "Mean density (%)", "camera_label": ""})
         st.plotly_chart(finish_chart(fig, 390), use_container_width=True, config={"displayModeBar": False})
-    st.subheader("Overall traffic pattern")
-    daily = filtered.groupby("date", as_index=False).agg(density=("traffic_density_pct", "mean"), frames=("traffic_density_pct", "size"))
-    if not daily.empty:
-        daily["day_type"] = np.where(pd.to_datetime(daily["date"]).dt.dayofweek >= 5, "Weekend", "Weekday")
-        daily["date_label"] = pd.to_datetime(daily["date"]).map(lambda value: f"{value:%b} {value.day}")
-        fig = px.bar(
-            daily, x="date_label", y="density", color="day_type",
-            category_orders={"date_label": daily["date_label"].tolist(), "day_type": ["Weekday", "Weekend"]},
-            color_discrete_map={"Weekday": BLUE, "Weekend": AMBER},
-            hover_data={"frames": ":,", "density": ":.1f", "day_type": True, "date_label": False},
-            labels={"density": "Mean normalized density (%)", "date_label": "Date", "day_type": "Day type"},
-        )
-        fig.update_traces(marker_line_color="white", marker_line_width=1.4, opacity=.92)
-        fig.update_layout(bargap=.32, hovermode="x unified")
-        fig = finish_chart(fig, 320)
-        fig.update_layout(
-            margin=dict(l=60, r=20, t=102, b=48),
-            legend=dict(
-                orientation="h", y=1.16, x=0, yanchor="bottom",
-                bgcolor="rgba(255,255,255,.78)", bordercolor=BORDER, borderwidth=1,
-            ),
-        )
-        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-        st.caption("Weekend bars are amber and weekday bars are blue. Values are normalized image-based density, not calibrated traffic flow.")
     st.caption("The map and charts summarize detections in sampled CCTV images. They do not establish road throughput or congestion without calibrated flow data.")
 
 
@@ -834,6 +849,7 @@ def render_traffic_patterns(context, filtered):
         peak_rows["hour"] = peak_rows["hour"].map(lambda value: f"{int(value):02d}:00")
         st.dataframe(peak_rows.rename(columns={"day_type": "Day type", "hour": "Peak hour", "traffic_density_pct": "Mean density (%)"}), hide_index=True, use_container_width=True)
         st.caption("Peak periods describe the highest mean density in this selected sample, not measured queue length or travel delay.")
+    render_overall_traffic_pattern(filtered)
     st.subheader("Weekly density heatmap")
     weekly = filtered.groupby(["weekday", "hour"], as_index=False).agg(
         traffic_density_pct=("traffic_density_pct", "mean"),
@@ -872,7 +888,7 @@ def render_traffic_patterns(context, filtered):
     st.subheader("Average density by camera angle")
     sort_direction = st.selectbox("Sort average density", ["Descending", "Ascending"], key="vehicle_comparison_sort")
     summary_ranked = summary.sort_values("average_density", ascending=sort_direction == "Ascending")
-    visible = summary_ranked.copy()
+    visible = summary_ranked.head(20).copy()
     camera_order = visible["camera_id"].astype(str).tolist()
     fig = px.bar(
         visible, x="average_density", y="camera_id", color="average_density",
@@ -886,8 +902,8 @@ def render_traffic_patterns(context, filtered):
     fig = finish_chart(fig, max(560, len(visible) * 17))
     fig.update_layout(margin=dict(l=88, r=24, t=108, b=44), bargap=.28)
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-    highest_vehicle = summary_ranked.loc[summary_ranked["average_density"].idxmax()]
-    lowest_vehicle = summary_ranked.loc[summary_ranked["average_density"].idxmin()]
+    highest_vehicle = visible.loc[visible["average_density"].idxmax()]
+    lowest_vehicle = visible.loc[visible["average_density"].idxmin()]
     st.markdown("#### Vehicle-density highlights")
     highlight_left, highlight_right = st.columns(2)
     with highlight_left:
@@ -896,12 +912,20 @@ def render_traffic_patterns(context, filtered):
     with highlight_right:
         st.metric("Lowest average density", f"Camera {lowest_vehicle.camera_id}", f"{lowest_vehicle.average_density:.1f}%", delta_color="off")
         st.caption(str(lowest_vehicle.location))
-    st.caption(f"Average density is recalculated from the selected date and capture-hour filters. The chart is sorted {sort_direction.lower()} across all {len(visible)} camera angles.")
+    st.caption(
+        f"Among the {len(visible)} displayed camera angles, camera {highest_vehicle.camera_id} has the highest average density "
+        f"at {highest_vehicle.average_density:.1f}%, while camera {lowest_vehicle.camera_id} has the lowest at "
+        f"{lowest_vehicle.average_density:.1f}%. Averages use the selected date and capture-hour filters."
+    )
 
     st.subheader("Motorcycle-to-car ratio by camera angle")
     ratio_sort_direction = st.selectbox("Sort motorcycle : car ratio", ["Descending", "Ascending"], key="motorcycle_ratio_sort")
     ratio_ranked = summary.dropna(subset=["motorcycle_car_ratio"]).copy()
     ratio_ranked = ratio_ranked.sort_values("motorcycle_car_ratio", ascending=ratio_sort_direction == "Ascending")
+    ratio_ranked = ratio_ranked.head(20).copy()
+    if ratio_ranked.empty:
+        st.info("No motorcycle-to-car ratios are available for the selected filters.")
+        return
     ratio_order = ratio_ranked["camera_id"].astype(str).tolist()
     ratio_fig = px.bar(
         ratio_ranked, x="motorcycle_car_ratio", y="camera_id", color="motorcycle_car_ratio",
@@ -921,7 +945,13 @@ def render_traffic_patterns(context, filtered):
         coloraxis_colorbar=dict(title="Motorcycles : cars"),
     )
     st.plotly_chart(ratio_fig, use_container_width=True, config={"displayModeBar": False})
-    st.caption(f"This ratio is calculated from the selected rows, so changing the study period, capture hours or camera IDs recalculates it. Sorted {ratio_sort_direction.lower()}.")
+    ratio_high = ratio_ranked.loc[ratio_ranked["motorcycle_car_ratio"].idxmax()]
+    ratio_low = ratio_ranked.loc[ratio_ranked["motorcycle_car_ratio"].idxmin()]
+    st.caption(
+        f"Among the {len(ratio_ranked)} displayed camera angles, camera {ratio_high.camera_id} has the highest motorcycle-to-car ratio "
+        f"at {ratio_high.motorcycle_car_ratio:.2f}:1, while camera {ratio_low.camera_id} has the lowest at "
+        f"{ratio_low.motorcycle_car_ratio:.2f}:1. The ratio uses the selected rows and is sorted {ratio_sort_direction.lower()}."
+    )
 
 
 def render_segmentation_zones(context, full):
