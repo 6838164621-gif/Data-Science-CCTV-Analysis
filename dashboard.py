@@ -46,7 +46,13 @@ GREEN = "#3B8C73"
 PAGE_BG = "#F5F7FA"
 CARD_BG = "#FFFFFF"
 BORDER = "#DDE5EE"
-CHART_BLUE_SCALE = [[0, "#E7EEFF"], [.5, "#6F95E6"], [1, RED]]
+CHART_GREEN_RED_SCALE = [
+    [0, "#2F7C5D"],
+    [.25, "#64A97B"],
+    [.5, "#DCAA3B"],
+    [.75, "#DA6A45"],
+    [1, "#BF3542"],
+]
 CHART_SERIES = [BLUE, NAVY, AMBER, RED, GREEN]
 LEVEL_COLORS = {
     "Least": [47, 124, 93, 235],
@@ -745,7 +751,7 @@ def render_overview(context, filtered, full):
         st.subheader("Highest-density camera angles")
         ranking = summary.sort_values("average_density", ascending=False).head(10).copy()
         ranking["camera_label"] = ranking["camera_id"] + " · " + ranking["location"].str.slice(0, 28)
-        fig = px.bar(ranking.sort_values("average_density"), x="average_density", y="camera_label", orientation="h", color="average_density", color_continuous_scale=CHART_BLUE_SCALE, labels={"average_density": "Mean density (%)", "camera_label": ""})
+        fig = px.bar(ranking.sort_values("average_density"), x="average_density", y="camera_label", orientation="h", color="average_density", color_continuous_scale=CHART_GREEN_RED_SCALE, labels={"average_density": "Mean density (%)", "camera_label": ""})
         st.plotly_chart(finish_chart(fig, 390), use_container_width=True, config={"displayModeBar": False})
     st.caption("The map and charts summarize detections in sampled CCTV images. They do not establish road throughput or congestion without calibrated flow data.")
 
@@ -880,7 +886,7 @@ def render_traffic_patterns(context, filtered):
     fig = px.density_heatmap(
         weekly, x="hour_label", y="weekday", z="traffic_density_pct",
         category_orders={"weekday": order, "hour_label": [f"{hour:02d}:00" for hour in hour_order]},
-        color_continuous_scale=CHART_BLUE_SCALE,
+        color_continuous_scale=CHART_GREEN_RED_SCALE,
         labels={"traffic_density_pct": "Density (%)", "hour_label": "Hour", "weekday": "Day"},
         hover_data={"frames": ":,", "cameras": ":,", "traffic_density_pct": ":.1f"},
     )
@@ -915,7 +921,7 @@ def render_traffic_patterns(context, filtered):
         visible, x="average_density", y="camera_id", color="average_density",
         orientation="h", category_orders={"camera_id": camera_order},
         labels={"average_density": "Average normalized density (%)", "camera_id": "Camera angle"},
-        color_continuous_scale=CHART_BLUE_SCALE,
+        color_continuous_scale=CHART_GREEN_RED_SCALE,
         hover_data={"location": True, "average_density": ":.1f", "frames": ":,"},
     )
     fig.update_yaxes(categoryorder="array", categoryarray=camera_order, autorange="reversed")
@@ -954,7 +960,7 @@ def render_traffic_patterns(context, filtered):
         ratio_ranked, x="motorcycle_car_ratio", y="camera_id", color="motorcycle_car_ratio",
         orientation="h", category_orders={"camera_id": ratio_order},
         labels={"motorcycle_car_ratio": "Motorcycles per car", "camera_id": "Camera angle"},
-        color_continuous_scale=CHART_BLUE_SCALE,
+        color_continuous_scale=CHART_GREEN_RED_SCALE,
         hover_data={
             "location": True, "motorcycle_car_ratio": ":.2f",
             "average_density": ":.1f", "average_cars": ":.2f", "average_motorcycles": ":.2f",
@@ -1115,7 +1121,7 @@ def render_pedestrian_analysis(context, filtered, full):
                 fig = px.density_heatmap(
                     weekly, x="hour", y="weekday", z="sidewalk_pedestrian_density_pct",
                     category_orders={"weekday": order},
-                    color_continuous_scale=CHART_BLUE_SCALE,
+                    color_continuous_scale=CHART_GREEN_RED_SCALE,
                     labels={"sidewalk_pedestrian_density_pct": "Pedestrian density (%)", "hour": "Hour", "weekday": "Day"},
                 )
                 st.plotly_chart(finish_chart(fig, 350), use_container_width=True, config={"displayModeBar": False})
