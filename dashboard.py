@@ -707,7 +707,15 @@ def render_overview(context, filtered, full):
         )
         fig.update_traces(marker_line_color="white", marker_line_width=1.4, opacity=.92)
         fig.update_layout(bargap=.32, hovermode="x unified")
-        st.plotly_chart(finish_chart(fig, 320), use_container_width=True, config={"displayModeBar": False})
+        fig = finish_chart(fig, 320)
+        fig.update_layout(
+            margin=dict(l=60, r=20, t=102, b=48),
+            legend=dict(
+                orientation="h", y=1.16, x=0, yanchor="bottom",
+                bgcolor="rgba(255,255,255,.78)", bordercolor=BORDER, borderwidth=1,
+            ),
+        )
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
         st.caption("Weekend bars are amber and weekday bars are blue. Values are normalized image-based density, not calibrated traffic flow.")
     st.caption("The map and charts summarize detections in sampled CCTV images. They do not establish road throughput or congestion without calibrated flow data.")
 
@@ -820,11 +828,22 @@ def render_traffic_patterns(context, filtered):
     st.subheader("Weekly density heatmap")
     weekly = filtered.groupby(["weekday", "hour"], as_index=False)["traffic_density_pct"].mean()
     order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-    fig = px.density_heatmap(weekly, x="hour", y="weekday", z="traffic_density_pct", category_orders={"weekday": order}, color_continuous_scale=[[0, "#D9F3F0"], [.5, "#5EA7A0"], [1, RED]], labels={"traffic_density_pct": "Density (%)", "hour": "Hour", "weekday": "Day"})
-    fig.update_layout(width=620)
+    hour_bins = [-1, 3, 7, 11, 15, 19, 21, 23]
+    hour_labels = ["00–03", "04–07", "08–11", "12–15", "16–19", "20–21", "22–23"]
+    weekly["hour_band"] = pd.cut(weekly["hour"], bins=hour_bins, labels=hour_labels)
+    weekly = weekly.groupby(["weekday", "hour_band"], observed=False, as_index=False)["traffic_density_pct"].mean()
+    weekly["hour_band"] = weekly["hour_band"].astype(str)
+    fig = px.density_heatmap(
+        weekly, x="hour_band", y="weekday", z="traffic_density_pct",
+        category_orders={"weekday": order, "hour_band": hour_labels},
+        color_continuous_scale=[[0, "#D9F3F0"], [.5, "#5EA7A0"], [1, RED]],
+        labels={"traffic_density_pct": "Density (%)", "hour_band": "Local time", "weekday": "Day"},
+    )
+    fig.update_layout(width=620, height=620, margin=dict(l=72, r=78, t=58, b=72))
     heatmap_column = st.columns([.65, 1.7, .65])[1]
     with heatmap_column:
-        st.plotly_chart(finish_chart(fig, 600), use_container_width=True, config={"displayModeBar": False})
+        st.plotly_chart(finish_chart(fig, 620), use_container_width=True, config={"displayModeBar": False})
+    st.caption("The heatmap uses seven local-time bands so the weekday rows and time columns form an even 7×7 grid.")
     st.subheader("Camera behavior clusters")
     profile = filtered.pivot_table(index="camera_id", columns=["day_type", "hour"], values="traffic_density_pct", aggfunc="mean")
     if len(profile) >= 3:
@@ -853,28 +872,33 @@ def render_traffic_patterns(context, filtered):
     vehicle["camera_id"] = vehicle["camera_id"].astype(str)
     fig = px.bar(
         vehicle, x="average_volume", y="camera_id", color="vehicle_group",
-        orientation="h", barmode="group", category_orders={"camera_id": camera_order},
+        orientation="h", barmode="stack", category_orders={"camera_id": camera_order},
         labels={"average_volume": "Average detections per frame", "camera_id": "Camera", "vehicle_group": "Vehicle group"},
         color_discrete_map={"Cars / large vehicles": TEAL, "Motorcycles": AMBER},
         hover_data={"location": True, "average_volume": ":.2f"},
     )
     fig.update_yaxes(categoryorder="array", categoryarray=camera_order, autorange="reversed")
-    fig.update_traces(marker_line_color="white", marker_line_width=1.2, opacity=.92)
+    fig.update_traces(marker_line_color="white", marker_line_width=1.2, opacity=.92, width=.58)
     fig = finish_chart(fig, 500)
     fig.update_layout(
-        margin=dict(l=72, r=24, t=86, b=44), bargap=.22, bargroupgap=.08,
-        legend=dict(orientation="h", y=1.12, x=0, bgcolor="rgba(255,255,255,.72)", bordercolor=BORDER, borderwidth=1),
+        margin=dict(l=88, r=24, t=108, b=44), bargap=.36,
+        legend=dict(
+            orientation="h", y=1.17, x=0, yanchor="bottom",
+            bgcolor="rgba(255,255,255,.78)", bordercolor=BORDER, borderwidth=1,
+        ),
     )
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
     highest_vehicle = summary_ranked.loc[summary_ranked["combined_volume"].idxmax()]
     lowest_vehicle = summary_ranked.loc[summary_ranked["combined_volume"].idxmin()]
-    selected_order_note = "highest" if sort_direction == "Descending" else "lowest"
-    st.markdown(
-        f"<div class='insight-box'><b>Range:</b> camera <b>{highest_vehicle.camera_id}</b> has the highest combined average vehicle volume "
-        f"(<b>{highest_vehicle.combined_volume:.2f}</b> detections per frame), while camera <b>{lowest_vehicle.camera_id}</b> has the lowest "
-        f"(<b>{lowest_vehicle.combined_volume:.2f}</b>). The chart is sorted {sort_direction.lower()} and shows the {selected_order_note}-volume {len(visible)} cameras.</div>",
-        unsafe_allow_html=True,
-    )
+    st.markdown("#### Vehicle-density highlights")
+    highlight_left, highlight_right = st.columns(2)
+    with highlight_left:
+        st.metric("Highest combined average", f"Camera {highest_vehicle.camera_id}", f"{highest_vehicle.combined_volume:.2f} detections/frame", delta_color="off")
+        st.caption(str(highest_vehicle.location))
+    with highlight_right:
+        st.metric("Lowest combined average", f"Camera {lowest_vehicle.camera_id}", f"{lowest_vehicle.combined_volume:.2f} detections/frame", delta_color="off")
+        st.caption(str(lowest_vehicle.location))
+    st.caption(f"The stacked chart is sorted {sort_direction.lower()} and shows {len(visible)} camera angles. Motorcycles use the saved 0.5 density weight in the underlying analysis.")
 
 
 def render_segmentation_zones(context, full):
@@ -1106,9 +1130,16 @@ def render_external_context(context, filtered):
             labels={"rain_group": "Hourly rainfall condition", "mean_density": "Mean normalized density (%)"},
             color_discrete_map={"Rain present": BLUE, "No rain": TEAL},
         )
-        fig.update_traces(marker_line_color="white", marker_line_width=1.5, opacity=.92)
-        fig.update_layout(bargap=.38)
-        st.plotly_chart(finish_chart(fig, 320), use_container_width=True, config={"displayModeBar": False})
+        fig.update_traces(marker_line_color="white", marker_line_width=1.5, opacity=.92, width=.48)
+        fig = finish_chart(fig, 340)
+        fig.update_layout(
+            margin=dict(l=70, r=24, t=104, b=58), bargap=.56,
+            legend=dict(
+                orientation="h", y=1.16, x=0, yanchor="bottom",
+                bgcolor="rgba(255,255,255,.78)", bordercolor=BORDER, borderwidth=1,
+            ),
+        )
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
         st.caption("Weather comes from the saved Open-Meteo historical weather export matched to the nearest camera grid and hour; it is not a station measurement at each camera.")
     elif category == "Modeled air quality":
         pm = hourly_pm(context, filtered)
@@ -1274,7 +1305,7 @@ def render_external_factors(context, filtered):
 
 
 def render_sources_methodology(context):
-    page_header("SOURCES & METHODOLOGY", "Workflow", "A transparent record of processing, coverage and limitations")
+    page_header("SOURCES & METHODOLOGY", "Sources", "A transparent record of processing, coverage and limitations")
     traffic = context["traffic"]
     files = context["files"]
     sources = context["sources"]
