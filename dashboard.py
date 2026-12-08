@@ -34,21 +34,24 @@ PREDICTION_ROOTS = (
     PROJECT_ROOT / "segformer_test_results",
 )
 
-NAVY = "#102A43"
-TEAL = "#0F766E"
-TEAL_LIGHT = "#D9F3F0"
-INK = "#243B53"
-MUTED = "#627D98"
-RED = "#C2413A"
-AMBER = "#D49A2A"
-BLUE = "#3C6997"
-GREEN = "#26734D"
+NAVY = "#18324B"
+TEAL = "#177E89"
+TEAL_LIGHT = "#E4F3F1"
+INK = "#25364A"
+MUTED = "#66768A"
+RED = "#C84D55"
+AMBER = "#D58A35"
+BLUE = "#3568D4"
+GREEN = "#3B8C73"
+PAGE_BG = "#F5F7FA"
+CARD_BG = "#FFFFFF"
+BORDER = "#DDE5EE"
 LEVEL_COLORS = {
-    "Least": [22, 101, 52, 225],
-    "Less": [70, 160, 92, 225],
-    "Medium": [220, 174, 42, 230],
-    "High": [220, 92, 35, 235],
-    "Highest": [199, 31, 34, 245],
+    "Least": [47, 124, 93, 235],
+    "Less": [100, 169, 123, 235],
+    "Medium": [220, 170, 59, 235],
+    "High": [218, 106, 69, 240],
+    "Highest": [191, 53, 66, 245],
 }
 ZONE_COLORS = {
     "road": (55, 126, 184),
@@ -423,11 +426,14 @@ def render_camera_map(summary, metric, metric_title, height=450):
         st.caption("OpenStreetMap road geometry was unavailable; camera points remain available.")
     else:
         st.caption("Zoom out for camera points and zoom in for colored road segments. Road geometry © OpenStreetMap contributors.")
-    legend = " &nbsp; ".join(
-        f"<span style='color:rgb({c[0]},{c[1]},{c[2]});font-weight:700'>● {label}</span>"
+    legend = "".join(
+        f"<span class='map-legend-item'><i style='background:rgb({c[0]},{c[1]},{c[2]})'></i>{label}</span>"
         for label, c in LEVEL_COLORS.items()
     )
-    st.markdown(f"**{metric_title} scale:** {legend}", unsafe_allow_html=True)
+    st.markdown(
+        f"<div class='map-legend'><b>{metric_title} scale</b>{legend}</div>",
+        unsafe_allow_html=True,
+    )
 
 
 def render_simple_map(camera, places=None, incidents=None, flood=None, height=420):
@@ -552,20 +558,31 @@ def inject_style():
     st.markdown(
         f"""
         <style>
-        .stApp {{ background: #F7FAFC; color: {INK}; }}
-        [data-testid="stSidebar"] {{ background: {NAVY}; }}
-        [data-testid="stSidebar"] * {{ color: #F0F4F8 !important; }}
+        .stApp {{ background: {PAGE_BG}; color: {INK}; }}
+        [data-testid="stHeader"] {{ background: transparent; }}
+        [data-testid="stSidebar"] {{ background: {CARD_BG}; border-right: 1px solid {BORDER}; }}
+        [data-testid="stSidebar"] * {{ color: {INK} !important; }}
+        [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p {{ color: {INK} !important; }}
+        [data-testid="stSidebar"] [data-testid="stButton"] > button {{
+            width: 100%; min-height: 2.25rem; justify-content: flex-start; text-align: left;
+            border: 1px solid transparent; border-radius: 10px; background: transparent;
+            color: {INK} !important; padding: .45rem .7rem; font-weight: 500;
+        }}
+        [data-testid="stSidebar"] [data-testid="stButton"] > button:hover {{ background: #EEF3FF; border-color: #D7E2FF; color: {BLUE} !important; }}
+        [data-testid="stSidebar"] [data-testid="stButton"] > button[kind="primary"] {{ background: #E7EEFF; border-color: #C9D8FF; color: {BLUE} !important; font-weight: 700; }}
+        [data-testid="stSidebar"] [data-testid="stExpander"] {{ background: #FAFBFD; border: 1px solid {BORDER}; border-radius: 10px; }}
+        [data-testid="stSidebar"] [data-testid="stExpander"] summary {{ color: {NAVY} !important; font-weight: 700; }}
         [data-testid="stAppViewContainer"] {{ color: {INK}; }}
-        [data-testid="stAppViewContainer"] [data-testid="stMetric"] {{ background: white; border: 1px solid #D9E2EC; border-radius: 12px; padding: 14px 16px; }}
+        [data-testid="stAppViewContainer"] [data-testid="stMetric"] {{ background: {CARD_BG}; border: 1px solid {BORDER}; border-radius: 14px; padding: 15px 16px; min-height: 105px; box-shadow: 0 2px 8px rgba(24, 50, 75, .035); }}
         [data-testid="stAppViewContainer"] [data-testid="stMetricLabel"],
         [data-testid="stAppViewContainer"] [data-testid="stMetricLabel"] *,
-        [data-testid="stAppViewContainer"] [data-testid="stMetricLabel"] p {{ color: {INK} !important; -webkit-text-fill-color: {INK} !important; }}
+        [data-testid="stAppViewContainer"] [data-testid="stMetricLabel"] p {{ color: {MUTED} !important; -webkit-text-fill-color: {MUTED} !important; font-size: .76rem !important; text-transform: uppercase; letter-spacing: .045em; }}
         [data-testid="stAppViewContainer"] [data-testid="stMetricValue"],
         [data-testid="stAppViewContainer"] [data-testid="stMetricValue"] *,
         [data-testid="stAppViewContainer"] [data-testid="stMetricValue"] div,
-        [data-testid="stAppViewContainer"] [data-testid="stMetricValue"] p {{ color: {NAVY} !important; -webkit-text-fill-color: {NAVY} !important; }}
+        [data-testid="stAppViewContainer"] [data-testid="stMetricValue"] p {{ color: {NAVY} !important; -webkit-text-fill-color: {NAVY} !important; font-size: 1.42rem !important; line-height: 1.18 !important; white-space: normal !important; overflow: visible !important; text-overflow: clip !important; overflow-wrap: anywhere !important; }}
         [data-testid="stAppViewContainer"] [data-testid="stMetricDelta"],
-        [data-testid="stAppViewContainer"] [data-testid="stMetricDelta"] * {{ color: {TEAL} !important; -webkit-text-fill-color: {TEAL} !important; }}
+        [data-testid="stAppViewContainer"] [data-testid="stMetricDelta"] * {{ color: {TEAL} !important; -webkit-text-fill-color: {TEAL} !important; font-size: .78rem !important; }}
         [data-testid="stAppViewContainer"] [data-testid="stMarkdownContainer"],
         [data-testid="stAppViewContainer"] [data-testid="stCaptionContainer"] {{ color: {INK} !important; }}
         [data-testid="stAppViewContainer"] [data-testid="stDataFrame"],
@@ -581,10 +598,15 @@ def inject_style():
         [data-testid="stAppViewContainer"] h2 *,
         [data-testid="stAppViewContainer"] h3,
         [data-testid="stAppViewContainer"] h3 * {{ color: {NAVY} !important; -webkit-text-fill-color: {NAVY} !important; letter-spacing: -0.02em; }}
-        .intel-kicker {{ color: {TEAL}; font-size: .78rem; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; }}
-        .intel-subtitle {{ color: {MUTED}; font-size: 1.05rem; margin-top: -12px; }}
-        .insight-box {{ background: {TEAL_LIGHT}; border-left: 4px solid {TEAL}; padding: 14px 18px; border-radius: 8px; margin: 12px 0 18px; }}
+        .intel-kicker {{ color: {BLUE}; font-size: .72rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; margin-bottom: .25rem; }}
+        .intel-subtitle {{ color: {MUTED}; font-size: 1rem; margin-top: -12px; margin-bottom: 1.1rem; }}
+        .insight-box {{ background: {TEAL_LIGHT}; border-left: 4px solid {TEAL}; padding: 14px 18px; border-radius: 10px; margin: 12px 0 18px; color: {INK}; }}
         .source-note {{ color: {MUTED}; font-size: .82rem; }}
+        .sidebar-brand {{ color: {NAVY}; font-size: 1rem; font-weight: 800; letter-spacing: .02em; line-height: 1.2; margin: .4rem 0 1.1rem; }}
+        .sidebar-section {{ color: {MUTED}; font-size: .68rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; margin: 1.1rem 0 .25rem; }}
+        .map-legend {{ display: flex; flex-wrap: nowrap; align-items: center; gap: .85rem; margin: .25rem 0 .5rem; color: {INK}; font-size: .8rem; white-space: nowrap; }}
+        .map-legend-item {{ display: inline-flex; align-items: center; gap: .28rem; }}
+        .map-legend-item i {{ display: inline-block; width: .62rem; height: .62rem; border-radius: 50%; }}
         </style>
         """,
         unsafe_allow_html=True,
@@ -596,24 +618,35 @@ def sidebar_controls(context):
     min_date, max_date = traffic["date"].min(), traffic["date"].max()
     camera_options = sorted_camera_ids(traffic["camera_id"].dropna().unique())
     with st.sidebar:
-        st.markdown("### BANGKOK TRAFFIC INTELLIGENCE")
-        page = st.radio(
-            "Navigate",
-            ["Project Overview", "Camera Explorer", "Traffic Patterns", "Pedestrian Analysis", "Segmentation & Zones", "External Context", "External Factors", "Sources & Methodology"],
-            label_visibility="collapsed",
-        )
-        st.divider()
-        st.markdown("**Global filters**")
-        dates = st.date_input("Study dates", (min_date, max_date), min_value=min_date, max_value=max_date)
+        st.markdown("<div class='sidebar-brand'>BANGKOK TRAFFIC<br/>INTELLIGENCE</div>", unsafe_allow_html=True)
+        page = st.session_state.get("dashboard_page", "Project Overview")
+        sections = [
+            ("EXPLORE", ["Project Overview", "Traffic Patterns"]),
+            ("CAMERAS", ["Camera Explorer", "Segmentation & Zones"]),
+            ("PEDESTRIANS", ["Pedestrian Analysis"]),
+            ("CONTEXT", ["External Context", "External Factors"]),
+            ("REFERENCE", ["Sources & Methodology"]),
+        ]
+        for section, options in sections:
+            st.markdown(f"<div class='sidebar-section'>{section}</div>", unsafe_allow_html=True)
+            for option in options:
+                if st.button(option, key=f"nav_{option}", type="primary" if page == option else "secondary", width="stretch"):
+                    st.session_state["dashboard_page"] = option
+                    page = option
+        st.markdown("<div class='sidebar-section'>FILTERS</div>", unsafe_allow_html=True)
+        with st.expander("Study period", expanded=True):
+            dates = st.date_input("Dates", (min_date, max_date), min_value=min_date, max_value=max_date)
         if isinstance(dates, tuple) and len(dates) == 2:
             date_range = dates
         elif isinstance(dates, list) and len(dates) == 2:
             date_range = (dates[0], dates[1])
         else:
             date_range = (dates, dates)
-        hours = st.slider("Capture hours", 0, 23, (0, 23))
-        selected_cameras = st.multiselect("Camera IDs", camera_options)
-        st.caption("Filters affect all analytical pages. CCTV density is a normalized image-based measure, not vehicle flow.")
+        with st.expander("Capture time", expanded=False):
+            hours = st.slider("Hours", 0, 23, (0, 23))
+        with st.expander("Camera selection", expanded=False):
+            selected_cameras = st.multiselect("Camera IDs", camera_options, help="Leave empty to include all camera angles.")
+        st.caption("These filters apply across the dashboard. Density is normalized per camera; it is not road throughput.")
     return page, date_range, hours, selected_cameras
 
 
@@ -636,13 +669,12 @@ def render_overview(context, filtered, full):
     ratio_high = ratio.loc[ratio["motorcycle_car_ratio"].idxmax()] if not ratio.empty else None
     period_start = pd.Timestamp(full.date.min())
     period_end = pd.Timestamp(full.date.max())
-    period_label = f"{period_start:%d}–{period_end:%d} {period_end:%b %Y}"
+    period_label = f"{period_start:%d %b} – {period_end:%d %b %Y}"
     cards = st.columns(4)
     cards[0].metric("CCTV camera angles", f"{full.camera_id.nunique():,}")
-    cards[1].metric("Analyzed CCTV frames", f"{len(full):,}", f"{total_manifest:,} in source manifest" if total_manifest else None)
+    cards[1].metric("Analyzed CCTV frames", f"{len(full):,}", f"{total_manifest:,} indexed" if total_manifest else None)
     cards[2].metric("Study period", period_label)
-    cards[3].metric("External context groups", f"{available_sources} available", f"of {len(sources)} cataloged groups")
-    cards[3].caption("Weather, PM2.5, OSM, flood-risk, incidents and calendar data.")
+    cards[3].metric("Context sources", f"{available_sources} / {len(sources)}", "available sources")
     if highest is not None:
         st.markdown(
             f"<div class='insight-box'><b>What stands out:</b> camera <b>{highest.camera_id}</b> ({highest.location}) has the highest mean normalized vehicle density at <b>{highest.average_density:.1f}%</b>. "
