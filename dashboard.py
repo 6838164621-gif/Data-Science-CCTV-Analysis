@@ -46,6 +46,8 @@ GREEN = "#3B8C73"
 PAGE_BG = "#F5F7FA"
 CARD_BG = "#FFFFFF"
 BORDER = "#DDE5EE"
+CHART_BLUE_SCALE = [[0, "#E7EEFF"], [.5, "#6F95E6"], [1, RED]]
+CHART_SERIES = [BLUE, NAVY, AMBER, RED, GREEN]
 LEVEL_COLORS = {
     "Least": [47, 124, 93, 235],
     "Less": [100, 169, 123, 235],
@@ -743,7 +745,7 @@ def render_overview(context, filtered, full):
         st.subheader("Highest-density camera angles")
         ranking = summary.sort_values("average_density", ascending=False).head(10).copy()
         ranking["camera_label"] = ranking["camera_id"] + " · " + ranking["location"].str.slice(0, 28)
-        fig = px.bar(ranking.sort_values("average_density"), x="average_density", y="camera_label", orientation="h", color="average_density", color_continuous_scale=[[0, "#8BB9B2"], [1, RED]], labels={"average_density": "Mean density (%)", "camera_label": ""})
+        fig = px.bar(ranking.sort_values("average_density"), x="average_density", y="camera_label", orientation="h", color="average_density", color_continuous_scale=CHART_BLUE_SCALE, labels={"average_density": "Mean density (%)", "camera_label": ""})
         st.plotly_chart(finish_chart(fig, 390), use_container_width=True, config={"displayModeBar": False})
     st.caption("The map and charts summarize detections in sampled CCTV images. They do not establish road throughput or congestion without calibrated flow data.")
 
@@ -809,7 +811,7 @@ def render_camera_explorer(context, filtered, full):
         labels={"hour_label": "Local hour", "traffic_density_pct": "Normalized density (%)"},
         hover_data={"traffic_density_pct": ":.1f"},
     )
-    fig.update_traces(marker_color=TEAL, marker_line_color="white", marker_line_width=0.8, opacity=.9)
+    fig.update_traces(marker_color=BLUE, marker_line_color="white", marker_line_width=0.8, opacity=.9)
     fig = finish_chart(fig, 330)
     fig.update_layout(bargap=.16)
     fig.update_xaxes(tickangle=-45)
@@ -878,7 +880,7 @@ def render_traffic_patterns(context, filtered):
     fig = px.density_heatmap(
         weekly, x="hour_label", y="weekday", z="traffic_density_pct",
         category_orders={"weekday": order, "hour_label": [f"{hour:02d}:00" for hour in hour_order]},
-        color_continuous_scale=[[0, "#D9F3F0"], [.5, "#5EA7A0"], [1, RED]],
+        color_continuous_scale=CHART_BLUE_SCALE,
         labels={"traffic_density_pct": "Density (%)", "hour_label": "Hour", "weekday": "Day"},
         hover_data={"frames": ":,", "cameras": ":,", "traffic_density_pct": ":.1f"},
     )
@@ -913,7 +915,7 @@ def render_traffic_patterns(context, filtered):
         visible, x="average_density", y="camera_id", color="average_density",
         orientation="h", category_orders={"camera_id": camera_order},
         labels={"average_density": "Average normalized density (%)", "camera_id": "Camera angle"},
-        color_continuous_scale=[[0, "#8BB9B2"], [1, RED]],
+        color_continuous_scale=CHART_BLUE_SCALE,
         hover_data={"location": True, "average_density": ":.1f", "frames": ":,"},
     )
     fig.update_yaxes(categoryorder="array", categoryarray=camera_order, autorange="reversed")
@@ -952,7 +954,7 @@ def render_traffic_patterns(context, filtered):
         ratio_ranked, x="motorcycle_car_ratio", y="camera_id", color="motorcycle_car_ratio",
         orientation="h", category_orders={"camera_id": ratio_order},
         labels={"motorcycle_car_ratio": "Motorcycles per car", "camera_id": "Camera angle"},
-        color_continuous_scale=[[0, "#8BB9B2"], [1, RED]],
+        color_continuous_scale=CHART_BLUE_SCALE,
         hover_data={
             "location": True, "motorcycle_car_ratio": ":.2f",
             "average_density": ":.1f", "average_cars": ":.2f", "average_motorcycles": ":.2f",
@@ -1081,7 +1083,7 @@ def render_pedestrian_analysis(context, filtered, full):
                 ranking.sort_values("average_pedestrian_density"),
                 x="average_pedestrian_density", y="camera_label", orientation="h",
                 labels={"average_pedestrian_density": "Mean pedestrian density (%)", "camera_label": ""},
-                color_discrete_sequence=[TEAL],
+                color_discrete_sequence=[BLUE],
             )
             st.plotly_chart(finish_chart(fig, 390), use_container_width=True, config={"displayModeBar": False})
         if not hourly.empty and hourly["pedestrian_density_pct"].notna().any():
@@ -1113,7 +1115,7 @@ def render_pedestrian_analysis(context, filtered, full):
                 fig = px.density_heatmap(
                     weekly, x="hour", y="weekday", z="sidewalk_pedestrian_density_pct",
                     category_orders={"weekday": order},
-                    color_continuous_scale=[[0, "#D9F3F0"], [.5, "#5EA7A0"], [1, RED]],
+                    color_continuous_scale=CHART_BLUE_SCALE,
                     labels={"sidewalk_pedestrian_density_pct": "Pedestrian density (%)", "hour": "Hour", "weekday": "Day"},
                 )
                 st.plotly_chart(finish_chart(fig, 350), use_container_width=True, config={"displayModeBar": False})
@@ -1143,7 +1145,7 @@ def render_pedestrian_analysis(context, filtered, full):
             for label, column in available_region_columns.items():
                 region_rows.append({"region": label, "average_people_per_frame": pd.to_numeric(filtered[column], errors="coerce").mean()})
             region_table = pd.DataFrame(region_rows).dropna(subset=["average_people_per_frame"])
-            fig = px.bar(region_table, x="region", y="average_people_per_frame", color="region", labels={"region": "LabelMe region", "average_people_per_frame": "Average people per frame"}, color_discrete_sequence=[TEAL, AMBER, BLUE, GREEN])
+            fig = px.bar(region_table, x="region", y="average_people_per_frame", color="region", labels={"region": "LabelMe region", "average_people_per_frame": "Average people per frame"}, color_discrete_sequence=CHART_SERIES)
             st.plotly_chart(finish_chart(fig, 320), use_container_width=True, config={"displayModeBar": False})
         else:
             st.info("Region-specific pedestrian counts are not present in the current CSV. Update the pipeline and rerun run_all.py to populate road, crosswalk, highway and background pedestrian fields.")
@@ -1201,7 +1203,7 @@ def render_external_context(context, filtered):
             labels={metric: metric.replace("_", " ").title(), "time": "Local time"},
             hover_data={metric: ":.2f"},
         )
-        fig.update_traces(marker_color=TEAL, marker_line_color="white", marker_line_width=0.8, opacity=.9)
+        fig.update_traces(marker_color=BLUE, marker_line_color="white", marker_line_width=0.8, opacity=.9)
         fig = finish_chart(fig, 340)
         fig.update_layout(bargap=.16)
         fig.update_xaxes(tickangle=-45)
@@ -1213,7 +1215,7 @@ def render_external_context(context, filtered):
             category_orders={"rain_group": ["No rain", "Rain present"]},
             hover_data={"frames": ":,", "mean_density": ":.1f"},
             labels={"rain_group": "Hourly rainfall condition", "mean_density": "Mean normalized density (%)"},
-            color_discrete_map={"Rain present": BLUE, "No rain": TEAL},
+            color_discrete_map={"Rain present": AMBER, "No rain": BLUE},
         )
         fig.update_traces(marker_line_color="white", marker_line_width=1.5, opacity=.92, width=.48)
         fig = finish_chart(fig, 340)
@@ -1234,6 +1236,7 @@ def render_external_context(context, filtered):
         pm_trend = pm.groupby(["date", "hour"], as_index=False)["pm25_ugm3"].mean()
         pm_trend["time"] = pd.to_datetime(pm_trend["date"].astype(str) + " " + pm_trend["hour"].astype(str) + ":00")
         fig = px.line(pm_trend, x="time", y="pm25_ugm3", markers=True, labels={"pm25_ugm3": "Modeled PM2.5 (µg/m³)", "time": "Local time"})
+        fig.update_traces(line_color=BLUE, marker_color=BLUE)
         st.plotly_chart(finish_chart(fig, 330), use_container_width=True, config={"displayModeBar": False})
         camera_pm = pm.groupby("camera_id", as_index=False)["pm25_ugm3"].mean().merge(camera_summary(filtered)[["camera_id", "location", "latitude", "longitude"]], on="camera_id", how="left")
         camera_pm = camera_pm.rename(columns={"pm25_ugm3": "average_pm25"})
@@ -1260,7 +1263,7 @@ def render_external_context(context, filtered):
                 st.info("No facilities match this category and radius.")
             else:
                 breakdown = selected_places.groupby("place_category", as_index=False).size().rename(columns={"size": "facilities"})
-                fig = px.bar(breakdown.sort_values("facilities"), x="facilities", y="place_category", orientation="h", labels={"place_category": "Category", "facilities": "Count"}, color_discrete_sequence=[TEAL])
+                fig = px.bar(breakdown.sort_values("facilities"), x="facilities", y="place_category", orientation="h", labels={"place_category": "Category", "facilities": "Count"}, color_discrete_sequence=[BLUE])
                 st.plotly_chart(finish_chart(fig, 350), use_container_width=True, config={"displayModeBar": False})
                 st.dataframe(selected_places[["place_name", "place_category", "distance_m"]].head(20), hide_index=True, use_container_width=True)
         st.caption("Facility counts apply the selected camera, radius and category filters. Many OSM place names are missing in the source export.")
@@ -1276,12 +1279,13 @@ def render_external_context(context, filtered):
         with left:
             counts = road["osm_highway_class"].fillna("Unclassified").value_counts().reset_index()
             counts.columns = ["road_class", "cameras"]
-            fig = px.bar(counts, x="cameras", y="road_class", orientation="h", labels={"road_class": "Nearest OSM class", "cameras": "Cameras"}, color_discrete_sequence=[TEAL])
+            fig = px.bar(counts, x="cameras", y="road_class", orientation="h", labels={"road_class": "Nearest OSM class", "cameras": "Cameras"}, color_discrete_sequence=[BLUE])
             st.plotly_chart(finish_chart(fig, 330), use_container_width=True, config={"displayModeBar": False})
         with right:
             comparison = road.dropna(subset=["average_density"]).copy()
             comparison["road_class"] = comparison["osm_highway_class"].fillna("Unclassified")
             fig = px.box(comparison, x="road_class", y="average_density", points="all", labels={"road_class": "Nearest OSM class", "average_density": "Mean normalized density (%)"})
+            fig.update_traces(marker_color=BLUE, line_color=BLUE)
             st.plotly_chart(finish_chart(fig, 330), use_container_width=True, config={"displayModeBar": False})
     elif category == "Flood susceptibility":
         flood = files.get("flood_risk", pd.DataFrame())
@@ -1319,7 +1323,7 @@ def render_external_context(context, filtered):
         if not events.empty:
             timeline = events[["event_name", "start_date", "end_date", "event_category", "venue_name"]].copy()
             timeline["end_date"] = timeline["end_date"].fillna(timeline["start_date"])
-            fig = px.timeline(timeline, x_start="start_date", x_end="end_date", y="event_name", color="event_category", hover_data=["venue_name"])
+            fig = px.timeline(timeline, x_start="start_date", x_end="end_date", y="event_name", color="event_category", color_discrete_sequence=CHART_SERIES, hover_data=["venue_name"])
             st.plotly_chart(finish_chart(fig, max(320, 44 * len(timeline))), use_container_width=True, config={"displayModeBar": False})
         cal = files.get("calendar", pd.DataFrame())
         schools = files.get("school_calendar", pd.DataFrame())
@@ -1367,6 +1371,7 @@ def render_external_factors(context, filtered):
             return
         st.metric("Camera sample", f"{len(data):,}")
         fig = px.box(data, x=column, y="average_density", points="all", labels={column: label, "average_density": "Mean normalized density (%)"})
+        fig.update_traces(marker_color=BLUE, line_color=BLUE)
         st.plotly_chart(finish_chart(fig, 380), use_container_width=True, config={"displayModeBar": False})
         st.caption("OSM road classes are nearest-feature context and may be footways, steps or other mapped features; interpret this comparison cautiously.")
         return
@@ -1383,7 +1388,7 @@ def render_external_factors(context, filtered):
     cards[0].metric("Matched observations", f"{regression['n']:,}")
     cards[1].metric("Pearson correlation", f"{regression['correlation']:.2f}")
     cards[2].metric("Holdout R²", f"{regression['r2']:.2f}")
-    fig = px.scatter(regression["data"], x=column, y=density_column, opacity=.55, labels={column: label, density_column: "Normalized density (%)"})
+    fig = px.scatter(regression["data"], x=column, y=density_column, opacity=.55, color_discrete_sequence=[BLUE], labels={column: label, density_column: "Normalized density (%)"})
     fig.add_trace(go.Scatter(x=regression["line"][column], y=regression["line"][density_column], mode="lines", name="Linear fit", line=dict(color=RED, width=3)))
     st.plotly_chart(finish_chart(fig, 390), use_container_width=True, config={"displayModeBar": False})
     st.warning("This is an association in the matched sample, not proof that the external factor caused the traffic pattern. Camera design, time of day, weather and missing data can confound the comparison.")
