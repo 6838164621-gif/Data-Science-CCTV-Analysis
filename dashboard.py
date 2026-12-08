@@ -71,6 +71,36 @@ ZONE_COLORS = {
 ZONE_LABELS = ["road", "highway", "sidewalk", "crosswalk"]
 
 
+def metric_range(table, metric):
+    values = pd.to_numeric(table.get(metric, pd.Series(dtype=float)), errors="coerce").dropna()
+    if values.empty:
+        return 0.0, 1.0
+    minimum, maximum = float(values.min()), float(values.max())
+    if np.isclose(minimum, maximum):
+        padding = max(abs(minimum) * .01, 1.0)
+        return minimum - padding, maximum + padding
+    return minimum, maximum
+
+
+def gradient_color(value, minimum, maximum, alpha=235):
+    if pd.isna(value):
+        value = minimum
+    position = np.clip((float(value) - minimum) / (maximum - minimum), 0.0, 1.0)
+    for index in range(len(CHART_GREEN_RED_SCALE) - 1):
+        left_stop, left_hex = CHART_GREEN_RED_SCALE[index]
+        right_stop, right_hex = CHART_GREEN_RED_SCALE[index + 1]
+        if position <= right_stop:
+            fraction = (position - left_stop) / (right_stop - left_stop)
+            left_rgb = tuple(int(left_hex[offset:offset + 2], 16) for offset in (1, 3, 5))
+            right_rgb = tuple(int(right_hex[offset:offset + 2], 16) for offset in (1, 3, 5))
+            return [
+                round(left_rgb[channel] + fraction * (right_rgb[channel] - left_rgb[channel]))
+                for channel in range(3)
+            ] + [alpha]
+    final_hex = CHART_GREEN_RED_SCALE[-1][1]
+    return [int(final_hex[offset:offset + 2], 16) for offset in (1, 3, 5)] + [alpha]
+
+
 def read_csv(path):
     path = Path(path)
     if not path.is_file():
@@ -315,16 +345,20 @@ def apply_filters(table, date_range, hour_range, cameras):
     return selected
 
 
-def level_columns(table, metric):
+def level_columns(table, metric, scale_table=None):
     table = table.copy()
-    table["metric_value"] = pd.to_numeric(table[metric], errors="coerce").fillna(0)
+    scale_minimum, scale_maximum = metric_range(scale_table if scale_table is not None else table, metric)
+    table["metric_value"] = pd.to_numeric(table[metric], errors="coerce").fillna(scale_minimum)
+    normalized = ((table["metric_value"] - scale_minimum) / (scale_maximum - scale_minimum)).clip(0, 1)
     table["traffic_level"] = pd.cut(
-        table["metric_value"].rank(pct=True, method="average"),
+        normalized,
         bins=[0, .2, .4, .6, .8, 1],
         labels=["Least", "Less", "Medium", "High", "Highest"],
         include_lowest=True,
     ).astype(str)
-    table["color"] = table["traffic_level"].map(LEVEL_COLORS)
+    table["color"] = table["metric_value"].map(
+        lambda value: gradient_color(value, scale_minimum, scale_maximum)
+    )
     return table
 
 
@@ -400,7 +434,7 @@ def render_camera_map(summary, metric, metric_title, height=450):
     if locations.empty:
         st.info("Camera coordinates are unavailable for this selection.")
         return
-    locations = level_columns(locations, metric)
+    locations = level_columns(locations, metric, scale_table=summary)
     coords = tuple((row.camera_id, float(row.latitude), float(row.longitude)) for row in locations.itertuples())
     roads = fetch_osm_roads(coords)
     layers = []
@@ -718,6 +752,7 @@ def render_overview(context, filtered, full):
     lowest = summary.loc[summary["average_density"].idxmin()] if not summary.empty else None
     ratio = summary.dropna(subset=["motorcycle_car_ratio"])
     ratio_high = ratio.loc[ratio["motorcycle_car_ratio"].idxmax()] if not ratio.empty else None
+    overview_minimum, overview_maximum = metric_range(summary, "average_density")
     period_start = pd.Timestamp(filtered.date.min())
     period_end = pd.Timestamp(filtered.date.max())
     period_label = f"{period_start:%d %b} – {period_end:%d %b %Y}"
@@ -745,7 +780,7 @@ def render_overview(context, filtered, full):
         camera_order = ranking["camera_label"].astype(str).tolist()
         fig = px.bar(
             ranking, x="average_density", y="camera_label", orientation="h",
-            color="average_density", range_color=[0, 100],
+            color="average_density", range_color=[overview_minimum, overview_maximum],
             color_continuous_scale=CHART_GREEN_RED_SCALE,
             category_orders={"camera_label": camera_order},
             labels={"average_density": "Mean density (%)", "camera_label": "Camera angle"},
@@ -887,10 +922,11 @@ def render_traffic_patterns(context, filtered):
     weekly["hour_label"] = weekly["hour"].map(lambda value: f"{int(value):02d}:00")
     weekly["frames"] = weekly["frames"].fillna(0).astype(int)
     weekly["cameras"] = weekly["cameras"].fillna(0).astype(int)
+    traffic_heatmap_minimum, traffic_heatmap_maximum = metric_range(weekly, "traffic_density_pct")
     fig = px.density_heatmap(
         weekly, x="hour_label", y="weekday", z="traffic_density_pct",
         category_orders={"weekday": order, "hour_label": [f"{hour:02d}:00" for hour in hour_order]},
-        range_color=[0, 100], color_continuous_scale=CHART_GREEN_RED_SCALE,
+        range_color=[traffic_heatmap_minimum, traffic_heatmap_maximum], color_continuous_scale=CHART_GREEN_RED_SCALE,
         labels={"traffic_density_pct": "Density (%)", "hour_label": "Hour", "weekday": "Day"},
         hover_data={"frames": ":,", "cameras": ":,", "traffic_density_pct": ":.1f"},
     )
@@ -921,11 +957,12 @@ def render_traffic_patterns(context, filtered):
     summary_ranked = summary.sort_values("average_density", ascending=sort_direction == "Ascending")
     visible = summary_ranked.head(20).copy()
     camera_order = visible["camera_id"].astype(str).tolist()
+    density_minimum, density_maximum = metric_range(summary, "average_density")
     fig = px.bar(
         visible, x="average_density", y="camera_id", color="average_density",
         orientation="h", category_orders={"camera_id": camera_order},
         labels={"average_density": "Average normalized density (%)", "camera_id": "Camera angle"},
-        range_color=[0, 100], color_continuous_scale=CHART_GREEN_RED_SCALE,
+        range_color=[density_minimum, density_maximum], color_continuous_scale=CHART_GREEN_RED_SCALE,
         hover_data={"location": True, "average_density": ":.1f", "frames": ":,"},
     )
     fig.update_yaxes(categoryorder="array", categoryarray=camera_order, autorange="reversed")
@@ -953,8 +990,7 @@ def render_traffic_patterns(context, filtered):
 
     st.subheader("Motorcycle-to-car ratio by camera angle")
     ratio_sort_direction = st.selectbox("Sort motorcycle : car ratio", ["Descending", "Ascending"], key="motorcycle_ratio_sort")
-    ratio_values = pd.to_numeric(summary["motorcycle_car_ratio"], errors="coerce").dropna()
-    ratio_color_max = max(float(ratio_values.max()), 1.0) if not ratio_values.empty else 1.0
+    ratio_minimum, ratio_maximum = metric_range(summary, "motorcycle_car_ratio")
     ratio_ranked = summary.dropna(subset=["motorcycle_car_ratio"]).copy()
     ratio_ranked = ratio_ranked.sort_values("motorcycle_car_ratio", ascending=ratio_sort_direction == "Ascending")
     ratio_ranked = ratio_ranked.head(20).copy()
@@ -966,7 +1002,7 @@ def render_traffic_patterns(context, filtered):
         ratio_ranked, x="motorcycle_car_ratio", y="camera_id", color="motorcycle_car_ratio",
         orientation="h", category_orders={"camera_id": ratio_order},
         labels={"motorcycle_car_ratio": "Motorcycles per car", "camera_id": "Camera angle"},
-        range_color=[0, ratio_color_max], color_continuous_scale=CHART_GREEN_RED_SCALE,
+        range_color=[ratio_minimum, ratio_maximum], color_continuous_scale=CHART_GREEN_RED_SCALE,
         hover_data={
             "location": True, "motorcycle_car_ratio": ":.2f",
             "average_density": ":.1f", "average_cars": ":.2f", "average_motorcycles": ":.2f",
@@ -1082,12 +1118,13 @@ def render_pedestrian_analysis(context, filtered, full):
             sort_direction = st.selectbox("Sort pedestrian density", ["Descending", "Ascending"], key="pedestrian_density_sort")
             ranking = pedestrian.sort_values("average_pedestrian_density", ascending=sort_direction == "Ascending").head(12).copy()
             camera_order = ranking["camera_id"].astype(str).tolist()
+            pedestrian_minimum, pedestrian_maximum = metric_range(pedestrian, "average_pedestrian_density")
             fig = px.bar(
                 ranking,
                 x="average_pedestrian_density", y="camera_id", orientation="h",
                 category_orders={"camera_id": camera_order},
                 labels={"average_pedestrian_density": "Mean pedestrian density (%)", "camera_id": "Camera angle"},
-                color="average_pedestrian_density", range_color=[0, 100],
+                color="average_pedestrian_density", range_color=[pedestrian_minimum, pedestrian_maximum],
                 color_continuous_scale=CHART_GREEN_RED_SCALE,
                 hover_data={"location": True, "average_pedestrian_density": ":.1f", "frames": ":,"},
             )
@@ -1130,11 +1167,12 @@ def render_pedestrian_analysis(context, filtered, full):
             weekly = weekly.set_index(["weekday", "hour"]).reindex(complete_hours).reset_index()
             weekly["hour_label"] = weekly["hour"].map(lambda value: f"{int(value):02d}:00")
             weekly["frames"] = weekly["frames"].fillna(0).astype(int)
+            pedestrian_heatmap_minimum, pedestrian_heatmap_maximum = metric_range(weekly, "sidewalk_pedestrian_density_pct")
             if weekly["sidewalk_pedestrian_density_pct"].notna().any():
                 fig = px.density_heatmap(
                     weekly, x="hour_label", y="weekday", z="sidewalk_pedestrian_density_pct",
                     category_orders={"weekday": order, "hour_label": [f"{hour:02d}:00" for hour in hour_order]},
-                    range_color=[0, 100], color_continuous_scale=CHART_GREEN_RED_SCALE,
+                    range_color=[pedestrian_heatmap_minimum, pedestrian_heatmap_maximum], color_continuous_scale=CHART_GREEN_RED_SCALE,
                     labels={"sidewalk_pedestrian_density_pct": "Pedestrian density (%)", "hour_label": "Hour", "weekday": "Day"},
                     hover_data={"frames": ":,", "sidewalk_pedestrian_density_pct": ":.1f"},
                 )
