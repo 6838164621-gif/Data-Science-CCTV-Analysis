@@ -839,22 +839,16 @@ def render_traffic_patterns(context, filtered):
     st.subheader("Weekly density heatmap")
     weekly = filtered.groupby(["weekday", "hour"], as_index=False)["traffic_density_pct"].mean()
     order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-    observed_hours = sorted(int(value) for value in weekly["hour"].dropna().unique())
-    if not observed_hours:
-        st.info("No hourly observations are available for the selected filters.")
-        return
-    hour_labels = [f"{hour:02d}:00" for hour in observed_hours]
-    weekly["hour_label"] = weekly["hour"].astype(int).map(lambda value: f"{value:02d}:00")
     fig = px.density_heatmap(
-        weekly, x="hour_label", y="weekday", z="traffic_density_pct",
-        category_orders={"weekday": order, "hour_label": hour_labels},
+        weekly, x="hour", y="weekday", z="traffic_density_pct",
+        category_orders={"weekday": order},
         color_continuous_scale=[[0, "#D9F3F0"], [.5, "#5EA7A0"], [1, RED]],
-        labels={"traffic_density_pct": "Density (%)", "hour_label": "Local time", "weekday": "Day"},
+        labels={"traffic_density_pct": "Density (%)", "hour": "Hour", "weekday": "Day"},
     )
-    fig.update_layout(height=500, margin=dict(l=72, r=78, t=58, b=72))
-    fig.update_xaxes(tickangle=0)
-    st.plotly_chart(finish_chart(fig, 500), use_container_width=True, config={"displayModeBar": False})
-    st.caption(f"Only observed capture hours are shown: {hour_labels[0]}–{hour_labels[-1]} local time ({len(hour_labels)} hourly columns).")
+    fig.update_layout(width=620)
+    heatmap_column = st.columns([.65, 1.7, .65])[1]
+    with heatmap_column:
+        st.plotly_chart(finish_chart(fig, 600), use_container_width=True, config={"displayModeBar": False})
     st.subheader("Camera behavior clusters")
     profile = filtered.pivot_table(index="camera_id", columns=["day_type", "hour"], values="traffic_density_pct", aggfunc="mean")
     if len(profile) >= 3:
@@ -872,58 +866,34 @@ def render_traffic_patterns(context, filtered):
         st.caption("Clusters summarize similar weekday/weekend hourly profiles. They are descriptive groupings, not labels of land use or purpose.")
     else:
         st.info("At least three cameras are needed for behavior clustering.")
-    st.subheader("Vehicle density by camera angle")
-    sort_metric = st.selectbox("Sort camera angles by", ["Combined density", "Motorcycle-to-car ratio"], key="vehicle_comparison_metric")
-    sort_direction = st.selectbox("Sort direction", ["Descending", "Ascending"], key="vehicle_comparison_sort")
-    summary_ranked = summary.assign(combined_density=summary["average_cars"] + summary["average_motorcycles"])
-    summary_ranked["motorcycle_car_ratio"] = summary_ranked["motorcycle_car_ratio"].replace([np.inf, -np.inf], np.nan)
-    sort_column = "combined_density" if sort_metric == "Combined density" else "motorcycle_car_ratio"
-    summary_ranked = summary_ranked.sort_values(sort_column, ascending=sort_direction == "Ascending", na_position="last")
+    st.subheader("Average density by camera angle")
+    sort_direction = st.selectbox("Sort average density", ["Descending", "Ascending"], key="vehicle_comparison_sort")
+    summary_ranked = summary.sort_values("average_density", ascending=sort_direction == "Ascending")
     visible = summary_ranked.copy()
-    vehicle = visible.melt(
-        id_vars=["camera_id", "location", "combined_density", "average_density", "motorcycle_car_ratio"],
-        value_vars=["average_cars", "average_motorcycles"],
-        var_name="vehicle_group", value_name="average_volume",
-    )
-    vehicle["vehicle_group"] = vehicle["vehicle_group"].map({"average_cars": "Cars / large vehicles", "average_motorcycles": "Motorcycles"})
     camera_order = visible["camera_id"].astype(str).tolist()
-    vehicle["camera_id"] = vehicle["camera_id"].astype(str)
     fig = px.bar(
-        vehicle, x="average_volume", y="camera_id", color="vehicle_group",
-        orientation="h", barmode="stack", category_orders={"camera_id": camera_order},
-        labels={
-            "average_volume": "Average vehicle density (detections/frame)", "camera_id": "Camera angle",
-            "vehicle_group": "Vehicle group", "combined_density": "Combined density",
-            "average_density": "Normalized density (%)", "motorcycle_car_ratio": "Motorcycles : cars",
-        },
-        color_discrete_map={"Cars / large vehicles": TEAL, "Motorcycles": AMBER},
-        hover_data={
-            "location": True, "average_volume": ":.2f", "combined_density": ":.2f",
-            "average_density": ":.1f", "motorcycle_car_ratio": ":.2f",
-        },
+        visible, x="average_density", y="camera_id", color="average_density",
+        orientation="h", category_orders={"camera_id": camera_order},
+        labels={"average_density": "Average normalized density (%)", "camera_id": "Camera angle"},
+        color_continuous_scale=[[0, "#8BB9B2"], [1, RED]],
+        hover_data={"location": True, "average_density": ":.1f", "frames": ":,"},
     )
     fig.update_yaxes(categoryorder="array", categoryarray=camera_order, autorange="reversed")
     fig.update_traces(marker_line_color="white", marker_line_width=1.0, opacity=.92, width=.58)
     fig = finish_chart(fig, max(560, len(visible) * 17))
-    fig.update_layout(
-        margin=dict(l=88, r=24, t=108, b=44), bargap=.28,
-        legend=dict(
-            orientation="h", y=1.17, x=0, yanchor="bottom",
-            bgcolor="rgba(255,255,255,.78)", bordercolor=BORDER, borderwidth=1,
-        ),
-    )
+    fig.update_layout(margin=dict(l=88, r=24, t=108, b=44), bargap=.28)
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
-    highest_vehicle = summary_ranked.loc[summary_ranked["combined_density"].idxmax()]
-    lowest_vehicle = summary_ranked.loc[summary_ranked["combined_density"].idxmin()]
+    highest_vehicle = summary_ranked.loc[summary_ranked["average_density"].idxmax()]
+    lowest_vehicle = summary_ranked.loc[summary_ranked["average_density"].idxmin()]
     st.markdown("#### Vehicle-density highlights")
     highlight_left, highlight_right = st.columns(2)
     with highlight_left:
-        st.metric("Highest combined density", f"Camera {highest_vehicle.camera_id}", f"{highest_vehicle.combined_density:.2f} detections/frame", delta_color="off")
+        st.metric("Highest average density", f"Camera {highest_vehicle.camera_id}", f"{highest_vehicle.average_density:.1f}%", delta_color="off")
         st.caption(str(highest_vehicle.location))
     with highlight_right:
-        st.metric("Lowest combined density", f"Camera {lowest_vehicle.camera_id}", f"{lowest_vehicle.combined_density:.2f} detections/frame", delta_color="off")
+        st.metric("Lowest average density", f"Camera {lowest_vehicle.camera_id}", f"{lowest_vehicle.average_density:.1f}%", delta_color="off")
         st.caption(str(lowest_vehicle.location))
-    st.caption(f"Each stacked bar compares average vehicle density for one camera angle. The split shows the motorcycle : car mix; hover for the exact ratio. Sorted by {sort_metric.lower()} in {sort_direction.lower()} order across all {len(visible)} camera angles.")
+    st.caption(f"Average density is recalculated from the selected date and capture-hour filters. The chart is sorted {sort_direction.lower()} across all {len(visible)} camera angles.")
 
 
 def render_segmentation_zones(context, full):
