@@ -449,27 +449,12 @@ def render_camera_map(summary, metric, metric_title, height=450):
         st.info("Camera coordinates are unavailable for this selection.")
         return
     locations = level_columns(locations, metric, scale_table=summary)
-    coords = tuple((row.camera_id, float(row.latitude), float(row.longitude)) for row in locations.itertuples())
-    roads = fetch_osm_roads(coords)
-    layers = []
-    if not roads.empty:
-        layers.append(pdk.Layer(
-            "PathLayer", data=roads, get_path="path", get_color=[115, 125, 135, 120],
-            width_min_pixels=1, pickable=False,
-        ))
-        road_segments = assign_roads_to_cameras(roads, locations)
-        if not road_segments.empty:
-            layers.append(pdk.Layer(
-                "PathLayer", data=road_segments, get_path="path", get_color="color",
-                get_width=8, width_units="pixels", width_min_pixels=3, width_max_pixels=14,
-                min_zoom=11.0, pickable=True,
-            ))
-    layers.append(pdk.Layer(
+    layers = [pdk.Layer(
         "ScatterplotLayer", data=locations,
         get_position="[longitude, latitude]", get_radius=350,
         get_fill_color="color", get_line_color=[255, 255, 255, 230],
-        line_width_min_pixels=2, max_zoom=11.2, pickable=True,
-    ))
+        line_width_min_pixels=2, pickable=True,
+    )]
     view = pdk.ViewState(
         latitude=float(locations["latitude"].mean()),
         longitude=float(locations["longitude"].mean()), zoom=10.5,
@@ -478,10 +463,9 @@ def render_camera_map(summary, metric, metric_title, height=450):
         map_style=None, initial_view_state=view, layers=layers,
         tooltip={"html": f"<b>{{camera_id}}</b><br/>{{location}}<br/>{metric_title}: {{{metric}}}<br/>Level: {{traffic_level}}"},
     ), height=height, width="stretch")
-    if roads.empty:
-        st.caption("OpenStreetMap road geometry was unavailable; camera points remain available.")
-    else:
-        st.caption("Zoom out for camera points and zoom in for colored road segments. Road geometry © OpenStreetMap contributors.")
+    st.caption("Only CCTV camera points are shown. Road geometries are intentionally hidden.")
+
+
 def render_simple_map(camera, places=None, incidents=None, flood=None, height=420):
     layers = []
     center = pd.DataFrame([camera])
